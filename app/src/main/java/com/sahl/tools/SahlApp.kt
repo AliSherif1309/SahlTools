@@ -9,6 +9,7 @@ class SahlApp : Application() {
         super.onCreate()
         Freezer.app = this
         DigestScheduler.ensureScheduled(this)
+        ThreatFeedSync.ensureScheduled(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             val report = "Sahl Tools v${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}\n" +
