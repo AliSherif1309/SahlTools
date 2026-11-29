@@ -31,29 +31,126 @@ class MainActivity : Activity() {
     private val sections = ArrayList<Pair<View, MutableList<Pair<View, String>>>>()
     private lateinit var scroller: ScrollView
     private lateinit var noMatch: TextView
+    private lateinit var favBox: LinearLayout
+    private val favEntries = LinkedHashMap<String, Triple<Int, Int, () -> Unit>>() // id -> (titleRes, iconRes, onTap)
+    private var currentQuery = ""
+
+    private fun pinnedIds(): MutableSet<String> =
+        Tools.prefs(this).getStringSet("pinned_tools", emptySet())?.toMutableSet() ?: HashSet()
+
+    private fun togglePin(id: String, btn: TextView) {
+        val s = pinnedIds()
+        val nowPinned = if (s.contains(id)) { s.remove(id); false } else { s.add(id); true }
+        Tools.prefs(this).edit().putStringSet("pinned_tools", s).apply()
+        btn.text = if (nowPinned) "★" else "☆"
+        btn.setTextColor(getColor(if (nowPinned) R.color.gold else R.color.sub))
+        renderFavorites()
+    }
+
+    private fun pinButton(id: String): TextView {
+        val pinned = pinnedIds().contains(id)
+        return text(if (pinned) "★" else "☆", 20f, if (pinned) R.color.gold else R.color.sub, true).apply {
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+            setOnClickListener { togglePin(id, this) }
+        }
+    }
+
+    private fun renderFavorites() {
+        favBox.removeAllViews()
+        val pins = pinnedIds().filter { favEntries.containsKey(it) }
+        if (pins.isEmpty() || currentQuery.isNotBlank()) {
+            favBox.visibility = View.GONE
+            return
+        }
+        favBox.visibility = View.VISIBLE
+        favBox.addView(text("★  " + getString(R.string.home_favorites), 18f, R.color.emerald, true).apply {
+            setPadding(dp(4), dp(6), 0, dp(8))
+        })
+        var rowLayout = LinearLayout(this)
+        for ((idx, id) in pins.withIndex()) {
+            if (idx % 2 == 0) {
+                rowLayout = LinearLayout(this)
+                favBox.addView(rowLayout, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            }
+            val (titleRes, iconRes, onTap) = favEntries[id]!!
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(R.color.card, 16)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                elevation = dp(2).toFloat()
+                setOnClickListener { onTap() }
+            }
+            tile.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                background = rounded(R.color.emerald, 10)
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+            }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(8) })
+            tile.addView(text(getString(titleRes), 14f, R.color.text, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            rowLayout.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (idx % 2 == 0) marginEnd = dp(8)
+            })
+        }
+        if (pins.size % 2 == 1) {
+            rowLayout.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        }
+    }
+
+    private fun collapsedSections(): MutableSet<String> =
+        Tools.prefs(this).getStringSet("collapsed_sections", emptySet())?.toMutableSet() ?: HashSet()
 
     /** A section title; returns the list its tool cards register in (for search). */
     private fun section(parent: LinearLayout, title: String): MutableList<Pair<View, String>> {
-        val h = text(title, 20f, R.color.emerald, true).apply { setPadding(dp(4), dp(14), 0, dp(8)) }
+        val h = text("", 20f, R.color.emerald, true).apply { setPadding(dp(4), dp(14), 0, dp(8)) }
         parent.addView(h)
         val l = ArrayList<Pair<View, String>>()
         sections.add(h to l)
+        fun syncHeader() {
+            val collapsed = currentQuery.isBlank() && collapsedSections().contains(title)
+            h.text = (if (collapsed) "▸  " else "▾  ") + title
+            for ((v, _) in l) v.visibility = if (collapsed) View.GONE else View.VISIBLE
+        }
+        h.tag = title
+        h.setOnClickListener {
+            val s = collapsedSections()
+            if (s.contains(title)) s.remove(title) else s.add(title)
+            Tools.prefs(this).edit().putStringSet("collapsed_sections", s).apply()
+            syncHeader()
+        }
+        syncHeader()
         return l
     }
 
     /** Shows only the tools whose name or description contains the search words. */
     private fun filter(q: String) {
+        currentQuery = q
+        renderFavorites()
         val words = q.lowercase().split(' ').filter { it.isNotBlank() }
+        val collapsed = collapsedSections()
         var any = false
         for ((h, cards) in sections) {
-            var vis = false
-            for ((v, t) in cards) {
-                val ok = words.all { t.contains(it) }
-                v.visibility = if (ok) View.VISIBLE else View.GONE
-                if (ok) vis = true
+            val title = h.tag as? String ?: ""
+            val tv = h as TextView
+            if (words.isEmpty()) {
+                val isCol = collapsed.contains(title)
+                tv.visibility = View.VISIBLE
+                tv.text = (if (isCol) "▸  " else "▾  ") + title
+                for ((v, _) in cards) v.visibility = if (isCol) View.GONE else View.VISIBLE
+                any = true
+            } else {
+                var vis = false
+                for ((v, t) in cards) {
+                    val ok = words.all { t.contains(it) }
+                    v.visibility = if (ok) View.VISIBLE else View.GONE
+                    if (ok) vis = true
+                }
+                tv.visibility = if (vis) View.VISIBLE else View.GONE
+                tv.text = "▾  $title"
+                if (vis) any = true
             }
-            h.visibility = if (vis) View.VISIBLE else View.GONE
-            if (vis) any = true
         }
         noMatch.visibility = if (any) View.GONE else View.VISIBLE
     }
@@ -147,13 +244,25 @@ class MainActivity : Activity() {
         noMatch = text(getString(R.string.search_none), 15f, R.color.sub).apply { visibility = View.GONE; setPadding(dp(4), dp(12), 0, dp(12)) }
         list.addView(noMatch)
 
+        favBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        list.addView(favBox)
+
         val quick = section(list, getString(R.string.sec_quick))
+        val collapsedQuick = collapsedSections().contains(getString(R.string.sec_quick))
         for (k in Tools.ALL) {
             val v = card(k)
+            if (collapsedQuick) v.visibility = View.GONE
             list.addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
             quick.add(v to (getString(Tools.title(k)) + " " + getString(Tools.desc(k))).lowercase())
+            favEntries["quick_$k"] = Triple(Tools.title(k), Tools.icon(k)) {
+                if (!Tools.toggle(this, k)) {
+                    Tools.missingPermission(this, k)?.let { startActivity(it) }
+                }
+                sync()
+            }
         }
         utilityCards(list)
+        renderFavorites()
         for ((header, _) in sections) chips.addView(text((header as TextView).text, 14f, R.color.card, true).apply {
             setPadding(dp(14), dp(8), dp(14), dp(8)); background = rounded(R.color.emerald, 18)
             setOnClickListener { search.setText(""); scroller.post { scroller.smoothScrollTo(0, header.top) } }
@@ -190,6 +299,7 @@ class MainActivity : Activity() {
         top.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
         top.addView(text(getString(Tools.title(k)), 19f, R.color.text, true).apply { setPadding(dp(12), 0, dp(12), 0) },
             LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(pinButton("quick_$k"))
         val sw = Switch(this).apply {
             setOnClickListener {
                 if (!Tools.toggle(this@MainActivity, k)) {
@@ -291,24 +401,32 @@ class MainActivity : Activity() {
 
     /** Scan & share tools: each opens its own screen, or works from Android's Share menu. */
     private fun utilityCards(col: LinearLayout) {
+        var currentTitle = ""
         var current = ArrayList<Pair<View, String>>() as MutableList<Pair<View, String>>
         fun add(title: Int, desc: Int, icon: Int, vararg actions: Pair<Int, () -> Unit>) {
+            val favId = "util_${resources.getResourceEntryName(title)}"
+            actions.firstOrNull()?.let { (_, firstAct) -> favEntries[favId] = Triple(title, icon, firstAct) }
             val c = card()
             val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
             top.addView(ImageView(this).apply {
                 setImageResource(icon); background = rounded(R.color.emerald, 14); setPadding(dp(9), dp(9), dp(9), dp(9))
             }, LinearLayout.LayoutParams(dp(42), dp(42)))
-            top.addView(text(getString(title), 19f, R.color.text, true).apply { setPadding(dp(12), 0, dp(12), 0) })
+            top.addView(text(getString(title), 19f, R.color.text, true).apply { setPadding(dp(12), 0, dp(12), 0) },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            if (actions.isNotEmpty()) top.addView(pinButton(favId))
             c.addView(top)
             c.addView(text(getString(desc), 14f, R.color.sub).apply { setPadding(0, dp(8), 0, dp(4)) })
             c.addView(actions(*actions.map { (label, act) -> button(getString(label)) { act() } }.toTypedArray()))
+            if (collapsedSections().contains(currentTitle)) c.visibility = View.GONE
             col.addSpaced(c)
             current.add(c to (getString(title) + " " + getString(desc)).lowercase())
         }
-        current = section(col, "🔗  " + getString(R.string.sec_links))
+        currentTitle = "🔗  " + getString(R.string.sec_links)
+        current = section(col, currentTitle)
         add(R.string.link_t, R.string.link_d, R.drawable.ic_link,
             R.string.open to { startActivity(Intent(this, LinkActivity::class.java)) },
             R.string.check_all_links to { askBrowserRole() },
+            R.string.trusted_manage to { LinkActivity.showTrustedDialog(this) },
             R.string.vt_key_title to { LinkSafety.askKey(this) {} },
             R.string.change_opener to { LinkActivity.forgetBrowser(this); Toast.makeText(this, R.string.opener_reset, Toast.LENGTH_SHORT).show() })
         add(R.string.scan_t, R.string.scan_d, R.drawable.ic_scan,
@@ -316,7 +434,8 @@ class MainActivity : Activity() {
             R.string.add_tile to { addTile(ScanTile::class.java, R.string.scan_t, R.drawable.ic_scan) })
         add(R.string.cg_t, R.string.cg_d, R.drawable.ic_shield,
             R.string.open to { startActivity(Intent(this, CallGuardActivity::class.java)) })
-        current = section(col, getString(R.string.sec_apps))
+        currentTitle = getString(R.string.sec_apps)
+        current = section(col, currentTitle)
         add(R.string.fr_t, R.string.fr_d, R.drawable.ic_freeze,
             R.string.open to { startActivity(Intent(this, FreezerActivity::class.java)) },
             R.string.add_tile to { addTile(FreezeTile::class.java, R.string.fr_t, R.drawable.ic_freeze) })
@@ -326,7 +445,8 @@ class MainActivity : Activity() {
             R.string.open to { startActivity(Intent(this, LauncherActivity::class.java)) })
         add(R.string.deeplink_t, R.string.deeplink_d, R.drawable.ic_link,
             R.string.open to { startActivity(Intent(this, DeepLinkActivity::class.java)) })
-        current = section(col, "📶  " + getString(R.string.sec_net))
+        currentTitle = "📶  " + getString(R.string.sec_net)
+        current = section(col, currentTitle)
         add(R.string.wifi_t, R.string.wifi_d, R.drawable.ic_wifi,
             R.string.open to { startActivity(Intent(this, WifiActivity::class.java)) })
         add(R.string.wpass_t, R.string.wpass_d, R.drawable.ic_wifi,
@@ -335,19 +455,26 @@ class MainActivity : Activity() {
             R.string.open to { startActivity(Intent(this, SpeedActivity::class.java)) })
         add(R.string.data_t, R.string.data_d, R.drawable.ic_data,
             R.string.open to { startActivity(Intent(this, DataActivity::class.java)) })
-        current = section(col, "🖼  " + getString(R.string.sec_files))
+        currentTitle = "🖼  " + getString(R.string.sec_files)
+        current = section(col, currentTitle)
         add(R.string.photo_t, R.string.photo_d, R.drawable.ic_photo,
             R.string.pick_photos to { startActivity(Intent(this, PickPhotosActivity::class.java)) })
         add(R.string.save_t, R.string.save_d, R.drawable.ic_save)
-        current = section(col, "✍  " + getString(R.string.sec_writing))
+        currentTitle = "✍  " + getString(R.string.sec_writing)
+        current = section(col, currentTitle)
         add(R.string.pr_t, R.string.pr_d, R.drawable.ic_proof,
             R.string.open to { startActivity(Intent(this, ProofActivity::class.java)) })
-        current = section(col, "🎯  " + getString(R.string.sec_focus))
+        add(R.string.th_t, R.string.th_d, R.drawable.ic_note,
+            R.string.open to { startActivity(Intent(this, TextHelperActivity::class.java)) },
+            R.string.add_tile to { addTile(ClipboardTile::class.java, R.string.th_clear_clip, R.drawable.ic_note) })
+        currentTitle = "🎯  " + getString(R.string.sec_focus)
+        current = section(col, currentTitle)
         add(R.string.dg_t, R.string.dg_d, R.drawable.ic_digest,
             R.string.open to { startActivity(Intent(this, DigestActivity::class.java)) },
             R.string.add_tile to { addTile(DigestTile::class.java, R.string.dg_t, R.drawable.ic_digest) })
         add(R.string.fo_t, R.string.fo_d, R.drawable.ic_focus,
-            R.string.open to { startActivity(Intent(this, FocusActivity::class.java)) })
+            R.string.open to { startActivity(Intent(this, FocusActivity::class.java)) },
+            R.string.add_tile to { addTile(FocusTile::class.java, R.string.fo_t, R.drawable.ic_focus) })
         add(R.string.light_t, R.string.light_d, R.drawable.ic_light,
             R.string.open to { startActivity(Intent(this, ScreenLightActivity::class.java)) })
     }

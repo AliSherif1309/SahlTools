@@ -41,6 +41,10 @@ class LinkPopupActivity : Activity() {
         val input = intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
         val first = LinkCleaner.findUrl(input)
         if (first == null) { startActivity(Intent(this, LinkActivity::class.java).putExtra(Intent.EXTRA_TEXT, input)); finish(); return }
+        if (LinkSafety.isTrusted(this, first) && LinkSafety.warnings(first).isEmpty() && LinkSafety.downloadExt(first) == null) {
+            LinkActivity.openInBrowser(this, LinkCleaner.clean(first)) { finish() }
+            return
+        }
         build()
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         window.setGravity(Gravity.BOTTOM)
@@ -108,7 +112,26 @@ class LinkPopupActivity : Activity() {
     private fun start(url: String) {
         original = url
         show(url)
+        val offlineWarnings = LinkSafety.warnings(url)
+        if (offlineWarnings.isNotEmpty()) {
+            val s1 = step("🛡  " + getString(R.string.pop_held_network))
+            val checkBtn = sahlButton(getString(R.string.pop_check_now)) {}
+            checkBtn.setOnClickListener {
+                checkBtn.visibility = View.GONE
+                s1.text = "⏳  " + getString(R.string.pop_following)
+                followAndCheck(current(), s1, checkHead = true)
+            }
+            steps.addView(checkBtn)
+            val n = query.count { it.third.isChecked }
+            step(if (n > 0) "✂  " + getString(R.string.pop_removed_n, n) else "✓  " + getString(R.string.already_clean))
+            safety(checkHead = false)
+            return
+        }
         val s1 = step("⏳  " + getString(R.string.pop_following))
+        followAndCheck(url, s1, checkHead = true)
+    }
+
+    private fun followAndCheck(url: String, s1: TextView, checkHead: Boolean) {
         Thread {
             val hops = try { LinkCleaner.chain(url) } catch (_: Exception) { listOf(url) }
             runOnUiThread {
@@ -119,7 +142,7 @@ class LinkPopupActivity : Activity() {
                 show(hops.last())
                 val n = query.count { it.third.isChecked }
                 step(if (n > 0) "✂  " + getString(R.string.pop_removed_n, n) else "✓  " + getString(R.string.already_clean))
-                safety()
+                safety(checkHead = checkHead)
             }
         }.start()
     }
@@ -192,10 +215,10 @@ class LinkPopupActivity : Activity() {
     private fun applyUrl(newUrl: String) {
         scanned = ""
         show(newUrl)
-        safety()
+        safety(checkHead = false)
     }
 
-    private fun safety() {
+    private fun safety(checkHead: Boolean = false) {
         val url = current()
         val w = LinkSafety.warnings(url)
         warningsBox.removeAllViews()
@@ -207,14 +230,33 @@ class LinkPopupActivity : Activity() {
             background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xFFC62828.toInt()) }
         }
         warningsBox.addView(dl)
-        Thread {
-            val kind = LinkSafety.download(url)
-            if (kind != null) runOnUiThread {
-                dl.text = "⬇⚠  " + getString(R.string.dl_warning, kind)
-                dl.visibility = View.VISIBLE
-                banner.text = "⬇  " + getString(R.string.dl_banner, kind)
+        val extKind = LinkSafety.downloadExt(url)
+        if (extKind != null) {
+            dl.text = "⬇⚠  " + getString(R.string.dl_warning, extKind)
+            dl.visibility = View.VISIBLE
+            banner.text = "⬇  " + getString(R.string.dl_banner, extKind)
+        } else if (checkHead) {
+            Thread {
+                val kind = LinkSafety.downloadHead(url)
+                if (kind != null) runOnUiThread {
+                    dl.text = "⬇⚠  " + getString(R.string.dl_warning, kind)
+                    dl.visibility = View.VISIBLE
+                    banner.text = "⬇  " + getString(R.string.dl_banner, kind)
+                }
+            }.start()
+        }
+        val host = Uri.parse(url).host
+        if (!host.isNullOrBlank()) {
+            val norm = LinkSafety.normHost(host)
+            val trusted = LinkSafety.isTrusted(this, url)
+            val trustBtn = sahlButton(getString(if (trusted) R.string.trusted_remove else R.string.trusted_add, norm)) {}
+            trustBtn.setOnClickListener {
+                if (LinkSafety.isTrusted(this, url)) LinkSafety.untrustDomain(this, norm)
+                else LinkSafety.trustDomain(this, norm)
+                safety(checkHead = false)
             }
-        }.start()
+            warningsBox.addView(trustBtn)
+        }
         if (w.isEmpty()) warningsBox.addView(label("✓  " + getString(R.string.ws_none), 14f))
         else for (r in w) {
             warningsBox.addView(label("⚠  " + getString(r), 14f).apply { setTextColor(0xFFD08A00.toInt()) })

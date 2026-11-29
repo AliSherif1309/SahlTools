@@ -44,6 +44,7 @@ class LinkActivity : Activity() {
                 },
                 sahlButton(getString(R.string.check)) { check() },
                 sahlButton(getString(R.string.clear)) { box.setText(""); results.removeAllViews() }))
+            addView(sahlButton("★  " + getString(R.string.trusted_manage)) { showTrustedDialog(this@LinkActivity) })
         })
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(results)
@@ -142,6 +143,28 @@ class LinkActivity : Activity() {
     private fun openChecked(url: String) = openInBrowser(this, url)
 
     companion object {
+        fun showTrustedDialog(c: Context) {
+            val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            val list = LinkSafety.trustedDomains(c).sorted()
+            if (list.isEmpty()) {
+                box.addView(c.label(c.getString(R.string.trusted_empty), 14f, R.color.sub))
+                c.sahlDialog(c.getString(R.string.trusted_manage), box, c.getString(android.R.string.ok) to { d: AlertDialog -> d.dismiss() })
+                return
+            }
+            lateinit var dlg: AlertDialog
+            for (d in list) {
+                val r = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
+                r.addView(c.label(d, 15f), LinearLayout.LayoutParams(0, -2, 1f))
+                r.addView(c.sahlButton("✕") {
+                    LinkSafety.untrustDomain(c, d)
+                    dlg.dismiss()
+                    showTrustedDialog(c)
+                })
+                box.addView(r)
+            }
+            dlg = c.sahlDialog(c.getString(R.string.trusted_manage), box, c.getString(android.R.string.ok) to { d: AlertDialog -> d.dismiss() })
+        }
+
         /**
          * Opens a link outside Sahl Tools. Uses your remembered app if you chose "Always";
          * otherwise shows Sahl's own picker with every browser and app that can open it.

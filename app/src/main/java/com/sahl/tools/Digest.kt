@@ -83,12 +83,66 @@ object DigestPrefs {
         if (enabled(c)) DigestScheduler.scheduleNext(c)
     }
 
-    fun formattedTime(c: Context): String {
+    fun formattedTime(c: Context): String = times(c).joinToString(" · ") { (h, m) -> formatClock(c, h, m) }
+
+    fun formatClock(c: Context, h: Int, m: Int): String {
         val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hour(c))
-            set(Calendar.MINUTE, minute(c))
+            set(Calendar.HOUR_OF_DAY, h)
+            set(Calendar.MINUTE, m)
         }
         return android.text.format.DateFormat.getTimeFormat(c).format(cal.time)
+    }
+
+    fun times(c: Context): List<Pair<Int, Int>> {
+        val raw = Tools.prefs(c).getString("dg_times", null)
+        if (!raw.isNullOrBlank()) {
+            val list = raw.split(',').mapNotNull { part ->
+                val p = part.split(':')
+                val h = p.getOrNull(0)?.toIntOrNull()
+                val m = p.getOrNull(1)?.toIntOrNull()
+                if (h != null && m != null) h.coerceIn(0, 23) to m.coerceIn(0, 59) else null
+            }.distinct().sortedBy { it.first * 60 + it.second }
+            if (list.isNotEmpty()) return list
+        }
+        return listOf(hour(c) to minute(c))
+    }
+
+    fun addTime(c: Context, h: Int, m: Int) {
+        val list = (times(c) + (h.coerceIn(0, 23) to m.coerceIn(0, 59))).distinct().sortedBy { it.first * 60 + it.second }
+        Tools.prefs(c).edit().putString("dg_times", list.joinToString(",") { "${it.first}:${it.second}" }).apply()
+        if (enabled(c)) DigestScheduler.scheduleNext(c)
+    }
+
+    fun removeTime(c: Context, h: Int, m: Int) {
+        val list = times(c).filterNot { it.first == h && it.second == m }
+        if (list.isEmpty()) return
+        Tools.prefs(c).edit().putString("dg_times", list.joinToString(",") { "${it.first}:${it.second}" }).apply()
+        if (enabled(c)) DigestScheduler.scheduleNext(c)
+    }
+
+    fun quietDuringFocus(c: Context) = Tools.prefs(c).getBoolean("dg_quiet_focus", false)
+    fun setQuietDuringFocus(c: Context, on: Boolean) =
+        Tools.prefs(c).edit().putBoolean("dg_quiet_focus", on).apply()
+
+    fun quietNight(c: Context) = Tools.prefs(c).getBoolean("dg_quiet_night", false)
+    fun setQuietNight(c: Context, on: Boolean) =
+        Tools.prefs(c).edit().putBoolean("dg_quiet_night", on).apply()
+
+    fun quietNightStartMin(c: Context) = Tools.prefs(c).getInt("dg_quiet_start", 23 * 60).coerceIn(0, 1439)
+    fun quietNightEndMin(c: Context) = Tools.prefs(c).getInt("dg_quiet_end", 7 * 60).coerceIn(0, 1439)
+    fun setQuietNightTimes(c: Context, startMin: Int, endMin: Int) =
+        Tools.prefs(c).edit().putInt("dg_quiet_start", startMin.coerceIn(0, 1439)).putInt("dg_quiet_end", endMin.coerceIn(0, 1439)).apply()
+
+    fun isQuietBatchingActive(c: Context): Boolean {
+        if (quietDuringFocus(c) && Focus.running(c) != 0L) return true
+        if (quietNight(c)) {
+            val cal = Calendar.getInstance()
+            val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            val s = quietNightStartMin(c)
+            val e = quietNightEndMin(c)
+            if (if (s <= e) now in s until e else (now >= s || now < e)) return true
+        }
+        return false
     }
 
     fun retentionDays(c: Context) = Tools.prefs(c).getInt("dg_retention", 30).coerceIn(7, 90)
@@ -252,6 +306,8 @@ class DigestStore private constructor(ctx: Context) :
         val (id, currentStatus, currentReason) = row
         // Never downgrade an explicit manual seen mark
         if (currentStatus == STATUS_SEEN && currentReason == REASON_MANUAL_SEEN) return
+        // Quiet-batched notifications cancelled by our own listener stay unseen for end-of-session review
+        if (reason == NotificationListenerService.REASON_LISTENER_CANCEL) return
 
         val (newStatus, newReason) = when (reason) {
             NotificationListenerService.REASON_CLICK -> STATUS_SEEN to reason
@@ -299,6 +355,30 @@ class DigestStore private constructor(ctx: Context) :
             null
         ).use { cur ->
             while (cur.moveToNext()) out.add(readRow(cur))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun searchAll(q: String, limit: Int = 50): List<DigestItem> {
+        val words = q.trim().lowercase().split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val out = ArrayList<DigestItem>()
+        val like = "%${words.first()}%"
+        readableDatabase.rawQuery(
+            "SELECT id, sbn_key, pkg, app_name, title, body, category, posted_at, day_key, status, reason, removed_at, saved " +
+                "FROM notifs WHERE LOWER(app_name) LIKE ? OR LOWER(title) LIKE ? OR LOWER(body) LIKE ? " +
+                "ORDER BY posted_at DESC LIMIT ?",
+            arrayOf(like, like, like, (limit * 3).toString())
+        ).use { cur ->
+            while (cur.moveToNext()) {
+                val item = readRow(cur)
+                val hay = "${item.appName} ${item.title} ${item.body}".lowercase()
+                if (words.all { hay.contains(it) }) {
+                    out.add(item)
+                    if (out.size >= limit) break
+                }
+            }
         }
         return out
     }
@@ -533,6 +613,7 @@ class SahlDigestListener : NotificationListenerService() {
         if (title.isBlank() && body.isBlank()) return
 
         val appName = resolveAppName(sbn.packageName)
+        val postMs = sbn.postTime.takeIf { it > 0 } ?: System.currentTimeMillis()
         DigestStore.get(this).upsertPosted(
             sbnKey = sbn.key,
             pkg = sbn.packageName,
@@ -540,8 +621,13 @@ class SahlDigestListener : NotificationListenerService() {
             title = title,
             body = body,
             category = n.category ?: "",
-            postedAt = sbn.postTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+            postedAt = postMs
         )
+        if (sbn.isClearable && DigestPrefs.isQuietBatchingActive(this) && !DigestPrefs.vipApps(this).contains(sbn.packageName)) {
+            val prefs = Tools.prefs(this)
+            prefs.edit().putInt("dg_batched_count", prefs.getInt("dg_batched_count", 0) + 1).apply()
+            try { cancelNotification(sbn.key) } catch (_: Throwable) {}
+        }
     }
 
     private fun extractText(n: Notification): Pair<String, String> {
@@ -629,16 +715,43 @@ object DigestScheduler {
             am.cancel(pi)
             return
         }
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, DigestPrefs.hour(c))
-            set(Calendar.MINUTE, DigestPrefs.minute(c))
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis() + 5_000L) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
+        val now = System.currentTimeMillis()
+        val nextAt = DigestPrefs.times(c).minOf { (h, m) ->
+            Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, h)
+                set(Calendar.MINUTE, m)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= now + 5_000L) add(Calendar.DAY_OF_YEAR, 1)
+            }.timeInMillis
         }
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt, pi)
+    }
+
+    fun flushQuietBatch(c: Context) {
+        val prefs = Tools.prefs(c)
+        val count = prefs.getInt("dg_batched_count", 0)
+        if (count <= 0) return
+        prefs.edit().putInt("dg_batched_count", 0).apply()
+        val nm = c.getSystemService(NotificationManager::class.java) ?: return
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, c.getString(R.string.dg_channel_name), NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        val openPi = PendingIntent.getActivity(
+            c, REQ_OPEN, Intent(c, DigestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        try {
+            nm.notify(
+                NOTIF_ID + 1,
+                SahlNotif.apply(c, Notification.Builder(c, CHANNEL_ID))
+                    .setContentTitle(c.getString(R.string.dg_batch_title, count))
+                    .setContentText(c.getString(R.string.dg_batch_body))
+                    .setContentIntent(openPi)
+                    .setAutoCancel(true)
+                    .build()
+            )
+        } catch (_: SecurityException) {}
     }
 
     fun cancel(c: Context) {

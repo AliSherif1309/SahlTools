@@ -72,24 +72,56 @@ object LinkSafety {
         "pdf" to "PDF document", "doc" to "Word document", "docm" to "Word document with macros", "xls" to "Excel file",
         "xlsm" to "Excel file with macros", "js" to "Script", "vbs" to "Script", "jar" to "Java program", "iso" to "Disk image")
 
-    /** If the link downloads a file instead of opening a page, says what kind. Blocking (asks the server). */
-    fun download(url: String): String? {
+    /** Offline file-extension check (no network). */
+    fun downloadExt(url: String): String? {
         val ext = Uri.parse(url).lastPathSegment?.substringAfterLast('.', "")?.lowercase()
-        fileTypes[ext]?.let { return it }
-        return try {
-            val con = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "HEAD"; connectTimeout = 6000; readTimeout = 6000; setRequestProperty("User-Agent", "Mozilla/5.0")
-            }
-            val type = con.contentType?.lowercase() ?: ""
-            val disp = con.getHeaderField("Content-Disposition")?.lowercase() ?: ""
-            con.disconnect()
-            when {
-                "android.package-archive" in type -> "Android app (APK)"
-                "attachment" in disp -> fileTypes[disp.substringAfterLast('.').trim('"', ' ', ';')] ?: "File download"
-                "octet-stream" in type || "x-msdownload" in type -> "File download"
-                else -> null
-            }
-        } catch (_: Exception) { null }
+        return fileTypes[ext]
+    }
+
+    /** Network HEAD check for file downloads. Blocking. */
+    fun downloadHead(url: String): String? = try {
+        val con = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"; connectTimeout = 6000; readTimeout = 6000; setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+        val type = con.contentType?.lowercase() ?: ""
+        val disp = con.getHeaderField("Content-Disposition")?.lowercase() ?: ""
+        con.disconnect()
+        when {
+            "android.package-archive" in type -> "Android app (APK)"
+            "attachment" in disp -> fileTypes[disp.substringAfterLast('.').trim('"', ' ', ';')] ?: "File download"
+            "octet-stream" in type || "x-msdownload" in type -> "File download"
+            else -> null
+        }
+    } catch (_: Exception) { null }
+
+    /** If the link downloads a file instead of opening a page, says what kind. Blocking (asks the server). */
+    fun download(url: String): String? = downloadExt(url) ?: downloadHead(url)
+
+    fun normHost(host: String) = host.trim().lowercase().removePrefix("www.")
+
+    fun trustedDomains(c: Context): Set<String> =
+        Tools.prefs(c).getStringSet("trusted_domains", emptySet())?.toSet() ?: emptySet()
+
+    fun isTrusted(c: Context, url: String): Boolean {
+        val host = normHost(Uri.parse(url).host ?: return false)
+        if (host.isEmpty()) return false
+        val trusted = trustedDomains(c)
+        return trusted.any { d -> host == d || host.endsWith(".$d") }
+    }
+
+    fun trustDomain(c: Context, host: String) {
+        val h = normHost(host)
+        if (h.isEmpty()) return
+        val s = trustedDomains(c).toMutableSet()
+        s.add(h)
+        Tools.prefs(c).edit().putStringSet("trusted_domains", s).apply()
+    }
+
+    fun untrustDomain(c: Context, host: String) {
+        val h = normHost(host)
+        val s = trustedDomains(c).toMutableSet()
+        s.remove(h)
+        Tools.prefs(c).edit().putStringSet("trusted_domains", s).apply()
     }
 
     fun key(c: Context) = Tools.prefs(c).getString("vtKey", "") ?: ""

@@ -57,6 +57,7 @@ class DigestActivity : Activity() {
     private var selectedDay = DigestStore.todayKey()
     private var selectedTab = TAB_CHECK
     private var searchQuery = ""
+    private var searchAllDays = true
     private val collapsedApps = HashSet<String>()
     private val iconCache = HashMap<String, Drawable?>()
 
@@ -347,20 +348,39 @@ class DigestActivity : Activity() {
 
     private fun renderList() {
         listCol.removeAllViews()
-        val base = if (selectedTab == TAB_SAVED) store.savedItems() else store.forDay(selectedDay)
-        val tabFiltered = when (selectedTab) {
-            TAB_CHECK -> base.filter { it.isToCheck }
-            TAB_DISMISSED -> base.filter { it.status == STATUS_DISMISSED }
-            TAB_SEEN -> base.filter { it.status == STATUS_SEEN }
-            TAB_SAVED -> base
-            else -> base
+        val words = searchQuery.split(' ').filter { it.isNotBlank() }
+        if (words.isNotEmpty()) {
+            val toggleChip = label(
+                if (searchAllDays) "🔎  " + getString(R.string.dg_search_all_days) else "📅  " + DigestStore.formatDayKey(this, selectedDay),
+                12.5f, R.color.emerald, true
+            ).apply {
+                background = rounded(R.color.tonal, 14)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener { searchAllDays = !searchAllDays; renderList() }
+            }
+            listCol.addView(toggleChip, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) })
         }
 
-        val words = searchQuery.split(' ').filter { it.isNotBlank() }
-        val filtered = if (words.isEmpty()) {
-            tabFiltered
+        val filtered = if (words.isNotEmpty() && searchAllDays) {
+            val allHits = store.searchAll(searchQuery, 60)
+            when (selectedTab) {
+                TAB_CHECK -> allHits.filter { it.isToCheck }
+                TAB_DISMISSED -> allHits.filter { it.status == STATUS_DISMISSED }
+                TAB_SEEN -> allHits.filter { it.status == STATUS_SEEN }
+                TAB_SAVED -> allHits.filter { it.saved }
+                else -> allHits
+            }
         } else {
-            tabFiltered.filter { item ->
+            val base = if (selectedTab == TAB_SAVED) store.savedItems() else store.forDay(selectedDay)
+            val tabFiltered = when (selectedTab) {
+                TAB_CHECK -> base.filter { it.isToCheck }
+                TAB_DISMISSED -> base.filter { it.status == STATUS_DISMISSED }
+                TAB_SEEN -> base.filter { it.status == STATUS_SEEN }
+                TAB_SAVED -> base
+                else -> base
+            }
+            if (words.isEmpty()) tabFiltered
+            else tabFiltered.filter { item ->
                 val hay = "${item.appName} ${item.title} ${item.body}".lowercase()
                 words.all { hay.contains(it) }
             }
@@ -466,7 +486,11 @@ class DigestActivity : Activity() {
             top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         }
 
-        val timeTxt = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.postedAt))
+        val timeTxt = if (searchQuery.isNotBlank() && searchAllDays) {
+            DigestStore.formatDayKey(this, item.dayKey) + " · " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.postedAt))
+        } else {
+            DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.postedAt))
+        }
         top.addView(label(timeTxt, 12f, R.color.sub).apply { setPadding(0, 0, dp(8), 0) })
 
         val (badgeLabel, badgeBg, badgeFg) = statusBadge(item)
@@ -575,7 +599,23 @@ class DigestActivity : Activity() {
 
         box.addView(sahlButton(getString(R.string.dg_change_time) + ": " + DigestPrefs.formattedTime(this)) {
             dlg.dismiss()
-            pickDigestTime()
+            showTimesDialog()
+        })
+
+        box.addView(Switch(this).apply {
+            text = getString(R.string.dg_quiet_focus)
+            typeface = sahlFont(); textSize = 14.5f; setTextColor(getColor(R.color.text))
+            setPadding(0, dp(6), 0, dp(6))
+            isChecked = DigestPrefs.quietDuringFocus(this@DigestActivity)
+            setOnCheckedChangeListener { _, on -> DigestPrefs.setQuietDuringFocus(this@DigestActivity, on) }
+        })
+
+        box.addView(Switch(this).apply {
+            text = getString(R.string.dg_quiet_night)
+            typeface = sahlFont(); textSize = 14.5f; setTextColor(getColor(R.color.text))
+            setPadding(0, dp(6), 0, dp(6))
+            isChecked = DigestPrefs.quietNight(this@DigestActivity)
+            setOnCheckedChangeListener { _, on -> DigestPrefs.setQuietNight(this@DigestActivity, on) }
         })
 
         box.addView(sahlButton(getString(R.string.dg_retention, DigestPrefs.retentionDays(this))) {
@@ -652,6 +692,43 @@ class DigestActivity : Activity() {
             box.addView(r)
         }
         dlg = sahlDialog(title, box, getString(R.string.dg_done) to { d -> d.dismiss() })
+    }
+
+    private fun showTimesDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val times = DigestPrefs.times(this)
+        lateinit var dlg: AlertDialog
+        for ((h, m) in times) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, dp(4))
+            }
+            r.addView(label(DigestPrefs.formatClock(this, h, m), 15.5f), LinearLayout.LayoutParams(0, -2, 1f))
+            if (times.size > 1) {
+                r.addView(sahlButton("✕") {
+                    DigestPrefs.removeTime(this, h, m)
+                    dlg.dismiss()
+                    refresh()
+                    showTimesDialog()
+                })
+            }
+            box.addView(r)
+        }
+        box.addView(sahlButton("＋ " + getString(R.string.dg_add_time)) {
+            dlg.dismiss()
+            TimePickerDialog(
+                this,
+                { _, h, m ->
+                    DigestPrefs.addTime(this, h, m)
+                    refresh()
+                    showTimesDialog()
+                },
+                9, 0,
+                android.text.format.DateFormat.is24HourFormat(this)
+            ).show()
+        })
+        dlg = sahlDialog(getString(R.string.dg_change_time), box, getString(R.string.dg_done) to { d -> d.dismiss() })
     }
 
     private fun pickDigestTime() {
