@@ -30,6 +30,10 @@ class LinkPopupActivity : Activity() {
     private lateinit var warningsBox: LinearLayout
     private lateinit var vtView: TextView
     private lateinit var vtButtons: LinearLayout
+    private lateinit var riskPill: TextView
+    private lateinit var openBtn: TextView
+    private var resolvedUrl = ""
+    private var currentRisk = RiskLevel.SAFE
 
     private var base = ""                                   // address without the ?query part
     private val query = ArrayList<Triple<String, String, CheckBox>>()  // name, value, "remove" box
@@ -38,7 +42,7 @@ class LinkPopupActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val input = intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
+        val input = intent.getStringExtra("url") ?: intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
         val first = LinkCleaner.findUrl(input)
         if (first == null) { startActivity(Intent(this, LinkActivity::class.java).putExtra(Intent.EXTRA_TEXT, input)); finish(); return }
         if (LinkSafety.isTrusted(this, first) && LinkSafety.warnings(first).isEmpty() && LinkSafety.downloadExt(first) == null) {
@@ -60,13 +64,19 @@ class LinkPopupActivity : Activity() {
         col.addView(row(
             label("🔗  " + getString(R.string.link_t), 15f, R.color.emerald, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
             label("✕", 18f, R.color.sub).apply { setPadding(dp(12), 0, dp(4), 0); setOnClickListener { finish() } }))
-        hostView = label("", 22f, R.color.text, true).apply { setPadding(0, dp(6), 0, dp(6)) }
+        hostView = label("", 22f, R.color.text, true).apply { setPadding(0, dp(6), 0, dp(4)) }
+        riskPill = label("", 12.5f, R.color.card, true).apply {
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
+        }
         banner = label("", 15f, R.color.card, true).apply {
             setPadding(dp(12), dp(8), dp(12), dp(8)); background = rounded(R.color.emerald, 12); visibility = View.GONE
         }
         beforeView = label("", 12f, R.color.sub).apply { maxLines = 4; visibility = View.GONE }
         urlView = label("", 14f, R.color.text, true).apply { setTextIsSelectable(true); maxLines = 5 }
-        col.addView(hostView); col.addView(banner)
+        col.addView(hostView)
+        col.addView(riskPill, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
+        col.addView(banner)
         col.addView(label(getString(R.string.pop_before), 12f, R.color.sub).apply { setPadding(0, dp(8), 0, 0); tag = "beforeLabel" })
         col.addView(beforeView)
         col.addView(label(getString(R.string.pop_after), 12f, R.color.emerald, true).apply { setPadding(0, dp(6), 0, 0) })
@@ -81,8 +91,18 @@ class LinkPopupActivity : Activity() {
         safetyBox.addView(warningsBox); safetyBox.addView(vtView); safetyBox.addView(vtButtons)
 
         val actions = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) }
-        actions.addView(action(getString(R.string.open), true) { LinkActivity.openInBrowser(this, current()) { finish() } })
-        actions.addView(action(getString(R.string.open_with), false) { LinkActivity.openInBrowser(this, current(), ask = true) { finish() } })
+        openBtn = action(getString(R.string.open), true) {
+            if (currentRisk == RiskLevel.HIGH_RISK) {
+                finish()
+            } else {
+                LinkActivity.openInBrowser(this, current()) { finish() }
+            }
+        }
+        actions.addView(openBtn)
+        actions.addView(action(getString(R.string.open_with), false) {
+            if (currentRisk == RiskLevel.HIGH_RISK) confirmOpenRisky(ask = true)
+            else LinkActivity.openInBrowser(this, current(), ask = true) { finish() }
+        })
         actions.addView(action(getString(R.string.copy), false) { copy(current()) })
         actions.addView(action(getString(R.string.share), false) { shareText(current()) })
         col.addView(actions)
@@ -113,9 +133,11 @@ class LinkPopupActivity : Activity() {
     // ───── checking ─────
     private fun start(url: String) {
         original = url
+        resolvedUrl = url
         show(url)
         val offlineWarnings = LinkSafety.warnings(url)
-        if (offlineWarnings.isNotEmpty()) {
+        val offlineReport = UrlRiskAnalyzer(this).analyze(original, resolvedUrl, current())
+        if (offlineWarnings.isNotEmpty() || offlineReport.level == RiskLevel.HIGH_RISK) {
             val s1 = step("🛡  " + getString(R.string.pop_held_network))
             val checkBtn = sahlButton(getString(R.string.pop_check_now)) {}
             checkBtn.setOnClickListener {
@@ -135,12 +157,13 @@ class LinkPopupActivity : Activity() {
 
     private fun followAndCheck(url: String, s1: TextView, checkHead: Boolean) {
         Thread {
-            val hops = try { LinkCleaner.chain(url) } catch (_: Exception) { listOf(url) }
+            val hops = try { SafeUnshortener.resolve(url) } catch (_: Exception) { listOf(url) }
             runOnUiThread {
                 if (hops.size > 1) {
                     s1.text = "↪  " + getString(R.string.pop_redirects, hops.size - 1)
                     for (h in hops.drop(1)) steps.addView(label("   → " + Uri.parse(h).host, 13f, R.color.sub))
                 } else s1.text = "✓  " + getString(R.string.pop_no_redirect)
+                resolvedUrl = hops.last()
                 show(hops.last())
                 val n = query.count { it.third.isChecked }
                 step(if (n > 0) "✂  " + getString(R.string.pop_removed_n, n) else "✓  " + getString(R.string.already_clean))
@@ -223,9 +246,48 @@ class LinkPopupActivity : Activity() {
     private fun safety(checkHead: Boolean = false) {
         val url = current()
         val w = LinkSafety.warnings(url)
+        val report = UrlRiskAnalyzer(this).analyze(original, resolvedUrl.ifEmpty { url }, url)
+        currentRisk = report.level
+        riskPill.visibility = View.VISIBLE
+        when (report.level) {
+            RiskLevel.TRUSTED -> {
+                riskPill.text = "✓  " + getString(R.string.lg_risk_trusted, report.matchedEntity ?: report.registrableDomain)
+                riskPill.background = rounded(R.color.ok, 12)
+                openBtn.text = getString(R.string.open)
+                openBtn.background = rounded(R.color.emerald, 20)
+            }
+            RiskLevel.SAFE -> {
+                riskPill.text = "✓  " + getString(R.string.lg_risk_safe, report.registrableDomain)
+                riskPill.background = rounded(R.color.emerald, 12)
+                openBtn.text = getString(R.string.open)
+                openBtn.background = rounded(R.color.emerald, 20)
+            }
+            RiskLevel.CAUTION -> {
+                riskPill.text = "⚠  " + getString(R.string.lg_risk_caution, report.score)
+                riskPill.background = rounded(R.color.gold, 12)
+                openBtn.text = getString(R.string.open)
+                openBtn.background = rounded(R.color.emerald, 20)
+            }
+            RiskLevel.HIGH_RISK -> {
+                riskPill.text = "⛔  " + getString(R.string.lg_risk_high, report.score)
+                riskPill.background = rounded(R.color.danger, 12)
+                openBtn.text = getString(R.string.lg_close_safe)
+                openBtn.background = rounded(R.color.danger, 20)
+            }
+        }
         warningsBox.removeAllViews()
         vtButtons.removeAllViews()
-        hostView.setTextColor(getColor(R.color.text))
+        hostView.text = report.registrableDomain.ifEmpty { Uri.parse(url).host ?: url }
+        hostView.setTextColor(if (report.level == RiskLevel.HIGH_RISK) getColor(R.color.danger) else getColor(R.color.text))
+        for (sig in report.signals) {
+            val sigColor = if (sig.weight >= 50) getColor(R.color.danger) else 0xFFD08A00.toInt()
+            warningsBox.addView(label("⚠  " + sig.title(this), 14f, bold = sig.weight >= 50).apply { setTextColor(sigColor) })
+        }
+        if (report.level == RiskLevel.HIGH_RISK) {
+            warningsBox.addView(sahlButton(getString(R.string.lg_open_anyway)) { confirmOpenRisky(ask = false) }.apply {
+                setTextColor(getColor(R.color.danger))
+            })
+        }
         // Downloads (APK, EXE, ZIP …) get a big warning before anything opens
         val dl = label("", 15f, R.color.card, true).apply {
             visibility = View.GONE; setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -316,5 +378,20 @@ class LinkPopupActivity : Activity() {
                 if (bad) hostView.setTextColor(0xFFC62828.toInt())
             }
         }.start()
+    }
+
+    private fun confirmOpenRisky(ask: Boolean) {
+        sahlDialog(
+            getString(R.string.lg_risk_high, 100),
+            label(getString(R.string.lg_confirm_body, current()), 14f, R.color.sub),
+            getString(R.string.lg_open_anyway) to { d ->
+                d.dismiss()
+                LinkActivity.openInBrowser(this, current(), ask = ask) { finish() }
+            },
+            getString(R.string.lg_close_safe) to { d ->
+                d.dismiss()
+                finish()
+            }
+        )
     }
 }

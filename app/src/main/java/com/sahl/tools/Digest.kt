@@ -614,6 +614,7 @@ class SahlDigestListener : NotificationListenerService() {
 
         val appName = resolveAppName(sbn.packageName)
         val postMs = sbn.postTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+        ScamGuard.onNotification(this, sbn, title, body)
         DigestStore.get(this).upsertPosted(
             sbnKey = sbn.key,
             pkg = sbn.packageName,
