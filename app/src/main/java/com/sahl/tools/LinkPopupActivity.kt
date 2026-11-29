@@ -86,7 +86,9 @@ class LinkPopupActivity : Activity() {
         actions.addView(action(getString(R.string.copy), false) { copy(current()) })
         actions.addView(action(getString(R.string.share), false) { shareText(current()) })
         col.addView(actions)
-        setContentView(ScrollView(this).apply { addView(col); isFillViewport = true })
+        val sv = ScrollView(this).apply { clipToPadding = false; addView(col); isFillViewport = true }
+        setContentView(sv)
+        sv.applySafeInsets()
     }
 
     private fun section(parent: LinearLayout, title: Int): LinearLayout {

@@ -278,8 +278,9 @@ class MainActivity : Activity() {
         uCard.addView(text(if (resources.configuration.locales[0].language == "ar") "اتحاد سهل" else "Sahl Union", 13f, R.color.emerald, true).apply { setTextColor(goldHdr) })
         uCard.addView(SahlUnionApps.strip(this, getColor(R.color.sub)))
         list.addView(uCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
-        scroller = ScrollView(this).apply { addView(list) }
+        scroller = ScrollView(this).apply { clipToPadding = false; addView(list) }
         setContentView(scroller)
+        scroller.applySafeInsets(includeIme = true)
 
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         checkUpdate()

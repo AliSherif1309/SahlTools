@@ -257,7 +257,9 @@ class DigestActivity : Activity() {
         listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         rootCol.addView(listCol)
 
-        setContentView(ScrollView(this).apply { addView(rootCol) })
+        val sv = ScrollView(this).apply { clipToPadding = false; addView(rootCol) }
+        setContentView(sv)
+        sv.applySafeInsets(includeIme = true)
         refresh()
     }
 

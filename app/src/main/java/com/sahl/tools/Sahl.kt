@@ -138,7 +138,8 @@ class CrashActivity : Activity() {
         super.onCreate(savedInstanceState)
         val log = intent.getStringExtra("log") ?: Sahl.lastCrash(this) ?: "No report"
         Sahl.clearCrash(this)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 24, 40, 40) }
+        box.applySafeInsets()
         box.addView(TextView(this).apply { text = "Sahl crash report"; textSize = 22f })
         box.addView(android.widget.Button(this).apply {
             text = "Copy report"
@@ -271,6 +272,11 @@ abstract class SahlActivity : Activity() {
                 .show()
         }
         systemBars(col(R.color.bg), !night)
+    }
+
+    override fun setContentView(view: View?) {
+        super.setContentView(view)
+        view?.applySafeInsets(includeIme = true)
     }
 
     /** Colour the status/navigation bars and pick dark or light icons. */
