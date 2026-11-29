@@ -343,6 +343,9 @@ class MainActivity : Activity() {
         add(R.string.pr_t, R.string.pr_d, R.drawable.ic_proof,
             R.string.open to { startActivity(Intent(this, ProofActivity::class.java)) })
         current = section(col, "🎯  " + getString(R.string.sec_focus))
+        add(R.string.dg_t, R.string.dg_d, R.drawable.ic_digest,
+            R.string.open to { startActivity(Intent(this, DigestActivity::class.java)) },
+            R.string.add_tile to { addTile(DigestTile::class.java, R.string.dg_t, R.drawable.ic_digest) })
         add(R.string.fo_t, R.string.fo_d, R.drawable.ic_focus,
             R.string.open to { startActivity(Intent(this, FocusActivity::class.java)) })
         add(R.string.light_t, R.string.light_d, R.drawable.ic_light,
