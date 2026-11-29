@@ -20,6 +20,25 @@ import android.widget.Toast
 fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 fun Context.sahlFont(): Typeface = resources.getFont(R.font.thmanyah)
 
+fun View.applySafeInsets(includeIme: Boolean = false) {
+    val l = paddingLeft; val t = paddingTop; val r = paddingRight; val b = paddingBottom
+    setOnApplyWindowInsetsListener { v, insets ->
+        val (il, it, ir, ib) = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val mask = android.view.WindowInsets.Type.systemBars() or
+                android.view.WindowInsets.Type.displayCutout() or
+                (if (includeIme) android.view.WindowInsets.Type.ime() else 0)
+            val ins = insets.getInsets(mask)
+            intArrayOf(ins.left, ins.top, ins.right, ins.bottom)
+        } else {
+            @Suppress("DEPRECATION")
+            intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+        }
+        v.setPadding(l + il, t + it, r + ir, b + ib)
+        insets
+    }
+    requestApplyInsets()
+}
+
 fun Context.label(s: CharSequence, size: Float = 15f, color: Int = R.color.text, bold: Boolean = false) = TextView(this).apply {
     text = s; textSize = size; setTextColor(getColor(color))
     typeface = if (bold) Typeface.create(sahlFont(), Typeface.BOLD) else sahlFont()
@@ -44,7 +63,9 @@ fun Context.card() = LinearLayout(this).apply {
 fun Activity.sahlScreen(title: String): LinearLayout {
     val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(32)) }
     col.addView(label(title, 26f, R.color.emerald, true).apply { setPadding(0, 0, 0, dp(12)) })
-    setContentView(ScrollView(this).apply { addView(col) })
+    val sv = ScrollView(this).apply { clipToPadding = false; addView(col) }
+    setContentView(sv)
+    sv.applySafeInsets(includeIme = true)
     return col
 }
 

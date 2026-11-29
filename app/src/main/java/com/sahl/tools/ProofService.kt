@@ -102,7 +102,9 @@ class ProofPopupActivity : Activity() {
             finish()
         })
         col.addView(actions)
-        setContentView(ScrollView(this).apply { addView(col) })
+        val sv = ScrollView(this).apply { clipToPadding = false; addView(col) }
+        setContentView(sv)
+        sv.applySafeInsets()
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         window.setGravity(Gravity.BOTTOM)
         run()
