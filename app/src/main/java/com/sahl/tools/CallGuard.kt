@@ -36,6 +36,62 @@ object CallGuard {
     fun opt(c: Context, k: String, def: Boolean) = prefs(c).getBoolean("cg_$k", def)
     fun setOpt(c: Context, k: String, v: Boolean) = prefs(c).edit().putBoolean("cg_$k", v).apply()
 
+    private val countryDialCodes = mapOf(
+        "qa" to "+974", "sa" to "+966", "ae" to "+971", "kw" to "+965", "bh" to "+973", "om" to "+968",
+        "eg" to "+20", "jo" to "+962", "lb" to "+961", "ps" to "+970", "iq" to "+964", "sy" to "+963",
+        "ye" to "+967", "ma" to "+212", "tn" to "+216", "dz" to "+213", "sd" to "+249",
+        "us" to "+1", "ca" to "+1", "gb" to "+44", "de" to "+49", "fr" to "+33", "es" to "+34",
+        "it" to "+39", "nl" to "+31", "ch" to "+41", "se" to "+46", "no" to "+47", "tr" to "+90",
+        "in" to "+91", "pk" to "+92", "bd" to "+880", "id" to "+62", "my" to "+60", "ph" to "+63",
+        "jp" to "+81", "kr" to "+82", "cn" to "+86", "au" to "+61"
+    )
+
+    fun detectHomeCode(c: Context): String {
+        val tm = try { c.getSystemService(android.telephony.TelephonyManager::class.java) } catch (_: Throwable) { null }
+        val iso = listOfNotNull(
+            tm?.networkCountryIso?.lowercase()?.takeIf { it.isNotBlank() },
+            tm?.simCountryIso?.lowercase()?.takeIf { it.isNotBlank() },
+            java.util.Locale.getDefault().country.lowercase().takeIf { it.isNotBlank() }
+        ).firstOrNull()
+        return countryDialCodes[iso] ?: "+974"
+    }
+
+    fun homeCode(c: Context): String = prefs(c).getString("cg_home", null)?.takeIf { it.isNotBlank() } ?: detectHomeCode(c)
+    fun setHomeCode(c: Context, code: String) {
+        val cleaned = norm(code).let { if (it.startsWith("+")) it else if (it.isNotEmpty()) "+$it" else "" }
+        if (cleaned.isNotEmpty()) prefs(c).edit().putString("cg_home", cleaned).apply()
+    }
+
+    fun quietEnabled(c: Context) = opt(c, "quiet_on", false)
+    fun setQuietEnabled(c: Context, on: Boolean) = setOpt(c, "quiet_on", on)
+    fun quietStartMin(c: Context) = prefs(c).getInt("cg_quiet_start", 23 * 60).coerceIn(0, 1439)
+    fun quietEndMin(c: Context) = prefs(c).getInt("cg_quiet_end", 7 * 60).coerceIn(0, 1439)
+    fun setQuietTimes(c: Context, startMin: Int, endMin: Int) =
+        prefs(c).edit().putInt("cg_quiet_start", startMin.coerceIn(0, 1439)).putInt("cg_quiet_end", endMin.coerceIn(0, 1439)).apply()
+
+    fun inQuietHours(c: Context): Boolean {
+        if (!quietEnabled(c)) return false
+        val cal = java.util.Calendar.getInstance()
+        val now = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val s = quietStartMin(c)
+        val e = quietEndMin(c)
+        return if (s <= e) now in s until e else (now >= s || now < e)
+    }
+
+    fun exportJson(c: Context): String = JSONObject().apply {
+        put("home", homeCode(c))
+        put("block", JSONArray(list(c, "block")))
+        put("allow", JSONArray(list(c, "allow")))
+    }.toString(2)
+
+    fun importJson(c: Context, raw: String): Boolean = try {
+        val o = JSONObject(raw)
+        o.optString("home").takeIf { it.isNotBlank() }?.let { setHomeCode(c, it) }
+        o.optJSONArray("block")?.let { a -> saveList(c, "block", (0 until a.length()).map { a.getString(it) }) }
+        o.optJSONArray("allow")?.let { a -> saveList(c, "allow", (0 until a.length()).map { a.getString(it) }) }
+        true
+    } catch (_: Throwable) { false }
+
     fun list(c: Context, name: String): MutableList<String> =
         prefs(c).getString("cg_$name", "")!!.split('\n').filter { it.isNotBlank() }.toMutableList()
     fun saveList(c: Context, name: String, l: List<String>) = prefs(c).edit().putString("cg_$name", l.distinct().joinToString("\n")).apply()
@@ -76,8 +132,9 @@ object CallGuard {
             if (recent != null) return ALLOW to R.string.cg_r_repeat
         }
         if (verification == Connection.VERIFICATION_STATUS_FAILED && opt(c, "spoofed", true)) return strong to R.string.cg_r_spoofed
-        val home = prefs(c).getString("cg_home", "+974")!!
+        val home = homeCode(c)
         if (opt(c, "foreign", false) && norm(number).startsWith("+") && !norm(number).startsWith(norm(home))) return strong to R.string.cg_r_foreign
+        if (inQuietHours(c)) return SILENCE to R.string.cg_r_quiet
         if (opt(c, "unknown", false)) return SILENCE to R.string.cg_r_unknown
         return ALLOW to R.string.cg_r_ok
     }
@@ -183,6 +240,26 @@ class CallGuardActivity : Activity() {
                     setPadding(0, dp(8), 0, dp(8)); isChecked = CallGuard.opt(this@CallGuardActivity, k, def)
                     setOnCheckedChangeListener { _, v -> CallGuard.setOpt(this@CallGuardActivity, k, v) }
                 })
+            addView(sahlButton(getString(R.string.cg_home_code, CallGuard.homeCode(this@CallGuardActivity))) {
+                askHomeCode()
+            })
+            addView(Switch(this@CallGuardActivity).apply {
+                text = getString(R.string.cg_quiet_on); typeface = sahlFont(); textSize = 15f; setTextColor(getColor(R.color.text))
+                setPadding(0, dp(8), 0, dp(8)); isChecked = CallGuard.quietEnabled(this@CallGuardActivity)
+                setOnCheckedChangeListener { _, v -> CallGuard.setQuietEnabled(this@CallGuardActivity, v); draw() }
+            })
+            if (CallGuard.quietEnabled(this@CallGuardActivity)) {
+                val sMin = CallGuard.quietStartMin(this@CallGuardActivity)
+                val eMin = CallGuard.quietEndMin(this@CallGuardActivity)
+                addView(row(
+                    sahlButton(getString(R.string.cg_quiet_from, fmtMin(sMin))) { pickMinute(sMin) { m -> CallGuard.setQuietTimes(this@CallGuardActivity, m, eMin); draw() } },
+                    sahlButton(getString(R.string.cg_quiet_to, fmtMin(eMin))) { pickMinute(eMin) { m -> CallGuard.setQuietTimes(this@CallGuardActivity, sMin, m); draw() } }
+                ))
+            }
+            addView(row(
+                sahlButton(getString(R.string.cg_export)) { shareText(CallGuard.exportJson(this@CallGuardActivity)) },
+                sahlButton(getString(R.string.cg_import)) { askImport() }
+            ))
         })
 
         listCard("block", R.string.cg_blocklist, R.string.cg_block_hint)
@@ -239,11 +316,67 @@ class CallGuardActivity : Activity() {
     private fun numberMenu(n: String) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(label(n, 18f, bold = true))
-        box.addView(sahlButton("⛔  " + getString(R.string.cg_add_block)) { CallGuard.saveList(this, "block", CallGuard.list(this, "block") + n); draw() })
-        box.addView(sahlButton("✓  " + getString(R.string.cg_add_allow)) { CallGuard.saveList(this, "allow", CallGuard.list(this, "allow") + n); draw() })
+        lateinit var dlg: android.app.AlertDialog
+        box.addView(sahlButton("⛔  " + getString(R.string.cg_add_block)) {
+            CallGuard.saveList(this, "block", CallGuard.list(this, "block") + n)
+            dlg.dismiss()
+            draw()
+        })
+        box.addView(sahlButton("✓  " + getString(R.string.cg_add_allow)) {
+            CallGuard.saveList(this, "allow", CallGuard.list(this, "allow") + n)
+            dlg.dismiss()
+            draw()
+        })
         box.addView(sahlButton(getString(R.string.cg_call_back)) { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$n"))) })
         box.addView(sahlButton(getString(R.string.cg_lookup)) { openLink("https://www.google.com/search?q=" + Uri.encode(n)) })
-        sahlDialog(getString(R.string.cg_t), box, getString(android.R.string.ok) to { d: android.app.AlertDialog -> d.dismiss() })
+        dlg = sahlDialog(getString(R.string.cg_t), box, getString(android.R.string.ok) to { d: android.app.AlertDialog -> d.dismiss() })
+    }
+
+    private fun fmtMin(m: Int) = String.format(java.util.Locale.US, "%02d:%02d", m / 60, m % 60)
+
+    private fun pickMinute(cur: Int, onPicked: (Int) -> Unit) {
+        android.app.TimePickerDialog(this, { _, h, min -> onPicked(h * 60 + min) }, cur / 60, cur % 60, true).show()
+    }
+
+    private fun askHomeCode() {
+        val input = EditText(this).apply {
+            setText(CallGuard.homeCode(this@CallGuardActivity))
+            hint = "+974"
+            inputType = InputType.TYPE_CLASS_PHONE
+            typeface = sahlFont()
+            setTextColor(getColor(R.color.text))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(input)
+            addView(sahlButton(getString(R.string.cg_home_auto, CallGuard.detectHomeCode(this@CallGuardActivity))) {
+                input.setText(CallGuard.detectHomeCode(this@CallGuardActivity))
+            })
+        }
+        sahlDialog(getString(R.string.cg_home_title), box,
+            getString(android.R.string.ok) to { d ->
+                CallGuard.setHomeCode(this, input.text.toString())
+                d.dismiss()
+                draw()
+            },
+            getString(android.R.string.cancel) to { d -> d.dismiss() })
+    }
+
+    private fun askImport() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.cg_import_hint)
+            minLines = 4
+            typeface = sahlFont()
+            setTextColor(getColor(R.color.text))
+        }
+        sahlDialog(getString(R.string.cg_import), input,
+            getString(android.R.string.ok) to { d ->
+                val ok = CallGuard.importJson(this, input.text.toString())
+                android.widget.Toast.makeText(this, if (ok) R.string.cg_import_ok else R.string.cg_import_fail, android.widget.Toast.LENGTH_SHORT).show()
+                d.dismiss()
+                if (ok) draw()
+            },
+            getString(android.R.string.cancel) to { d -> d.dismiss() })
     }
 
     private fun askRole() {

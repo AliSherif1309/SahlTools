@@ -152,12 +152,29 @@ object Proof {
             // more then → more than
             if (lw in setOf("more", "less", "better", "worse", "rather", "other", "bigger", "smaller", "faster", "higher", "lower") && next?.value?.lowercase() == "then")
                 issues.add(Issue(next.range.first, 4, GRAMMAR, c.getString(R.string.pr_m_than), listOf("than")))
-            // your welcome → you're welcome
-            if (lw == "your" && next?.value?.lowercase() in setOf("welcome", "right", "wrong", "going", "not", "being"))
-                issues.add(Issue(m.range.first, 4, GRAMMAR, c.getString(R.string.pr_m_youre), listOf(if (w[0].isUpperCase()) "You're" else "you're")))
-            // its a → it's a
-            if (lw == "its" && next?.value?.lowercase() in setOf("a", "an", "the", "not", "been", "going", "time", "ok", "okay", "fine"))
-                issues.add(Issue(m.range.first, 3, GRAMMAR, c.getString(R.string.pr_m_its), listOf(if (w[0].isUpperCase()) "It's" else "it's")))
+            // your welcome → you're welcome (skip "on your right", "your right hand", etc.)
+            val prevWord = words.getOrNull(i - 1)?.value?.lowercase()
+            val nextNext = words.getOrNull(i + 2)?.value?.lowercase()
+            val nw = next?.value?.lowercase()
+            if (lw == "your" && nw in setOf("welcome", "right", "wrong", "going", "not", "being")) {
+                val skipRight = nw == "right" && (
+                    prevWord in setOf("on", "to", "at", "in", "by", "for", "of", "with", "from", "turn", "keep", "take", "left", "all", "know", "exercise", "assert", "within", "have", "has", "had") ||
+                    nextNext in setOf("hand", "side", "arm", "leg", "eye", "ear", "foot", "turn", "to")
+                )
+                if (!skipRight) {
+                    issues.add(Issue(m.range.first, 4, GRAMMAR, c.getString(R.string.pr_m_youre), listOf(if (w[0].isUpperCase()) "You're" else "you're")))
+                }
+            }
+            // its a → it's a (skip "ahead of its time", "in its time", "take its time", etc.)
+            if (lw == "its" && nw in setOf("a", "an", "the", "not", "been", "going", "time", "ok", "okay", "fine")) {
+                val skipTime = nw == "time" && prevWord in setOf(
+                    "of", "for", "in", "at", "ahead", "before", "after", "past", "during", "over", "within",
+                    "waste", "take", "takes", "taking", "took", "spent", "spend", "bide", "biding", "lost"
+                )
+                if (!skipTime) {
+                    issues.add(Issue(m.range.first, 3, GRAMMAR, c.getString(R.string.pr_m_its), listOf(if (w[0].isUpperCase()) "It's" else "it's")))
+                }
+            }
         }
         // Capital letter at the start of a sentence
         Regex("(^|[.!?]\\s+|\\n)([a-z])").findAll(text).forEach { m ->
@@ -169,7 +186,38 @@ object Proof {
         }
         // Double spaces
         Regex("(?<=\\S)  +(?=\\S)").findAll(text).forEach { issues.add(Issue(it.range.first, it.value.length, GRAMMAR, c.getString(R.string.pr_m_space), listOf(" "))) }
+        checkArabic(c, text, issues)
         return issues.sortedBy { it.start }.distinctBy { it.start }
+    }
+
+    private val arFixes = mapOf(
+        "الى" to "إلى", "اذا" to "إذا", "لاكن" to "لكن", "هاذا" to "هذا", "هاذه" to "هذه",
+        "هولاء" to "هؤلاء", "ايضا" to "أيضًا", "اكثر" to "أكثر", "افضل" to "أفضل", "احسن" to "أحسن",
+        "انا" to "أنا", "انت" to "أنت"
+    )
+    private val arWordRx = Regex("[\\u0621-\\u064A]+")
+
+    private fun checkArabic(c: Context, text: String, issues: MutableList<Issue>) {
+        if (text.none { it in '\u0600'..'\u06FF' }) return
+        // "انشاء الله" -> "إن شاء الله"
+        Regex("انشاء\\s+الله").findAll(text).forEach { m ->
+            issues.add(Issue(m.range.first, m.value.length, GRAMMAR, c.getString(R.string.pr_m_ar_typo), listOf("إن شاء الله")))
+        }
+        // Space before Arabic punctuation
+        Regex(" +([،؟؛])").findAll(text).forEach { m ->
+            issues.add(Issue(m.range.first, m.value.length, GRAMMAR, c.getString(R.string.pr_m_ar_punct), listOf(m.groupValues[1])))
+        }
+        val arWords = arWordRx.findAll(text).toList()
+        for ((i, m) in arWords.withIndex()) {
+            val w = m.value
+            arFixes[w]?.let { fix ->
+                issues.add(Issue(m.range.first, w.length, SPELL, c.getString(R.string.pr_m_ar_typo), listOf(fix)))
+            }
+            val next = arWords.getOrNull(i + 1)
+            if (next != null && next.value == w && text.substring(m.range.last + 1, next.range.first).isBlank()) {
+                issues.add(Issue(m.range.first, next.range.last + 1 - m.range.first, GRAMMAR, c.getString(R.string.pr_m_repeat), listOf(w)))
+            }
+        }
     }
 
     fun online(c: Context) = Tools.prefs(c).getBoolean("proof_online", false)

@@ -46,13 +46,26 @@ object Focus {
     fun lengthMin(c: Context) = p(c).getInt("focus_len", 0)
 
     fun start(c: Context) {
-        if (running(c) == 0L) p(c).edit().putLong("focus_start", System.currentTimeMillis()).putBoolean("focus_goal_told", minutesOn(c, 0) >= goalMin(c)).apply()
+        if (running(c) == 0L) {
+            p(c).edit().putLong("focus_start", System.currentTimeMillis()).putBoolean("focus_goal_told", minutesOn(c, 0) >= goalMin(c)).apply()
+            if (p(c).getBoolean("focus_dnd", false)) enableDnd(c)
+        }
         notify(c)
         schedule(c)
+        FocusTile.refresh(c)
     }
 
-    private fun alarmIntent(c: Context, kind: String) = PendingIntent.getBroadcast(c, if (kind == "len") 32 else 33,
-        Intent(c, FocusAlarm::class.java).putExtra("kind", kind), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun alarmIntent(c: Context, kind: String): PendingIntent {
+        val code = when (kind) { "len" -> 32; "goal" -> 33; else -> 36 }
+        return PendingIntent.getBroadcast(c, code,
+            Intent(c, FocusAlarm::class.java).putExtra("kind", kind), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun setExact(am: android.app.AlarmManager, atMs: Long, pi: PendingIntent) {
+        val canExact = android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+        if (canExact) am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, atMs, pi)
+        else am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, atMs, pi)
+    }
 
     /** Alarms for "session time is up" and "daily goal reached". */
     fun schedule(c: Context) {
@@ -60,14 +73,37 @@ object Focus {
         val now = System.currentTimeMillis()
         val r = running(c); if (r == 0L) return
         val len = lengthMin(c)
-        if (len > 0) am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, r + len * 60_000L, alarmIntent(c, "len"))
+        if (len > 0) setExact(am, r + len * 60_000L, alarmIntent(c, "len"))
         val left = goalMin(c) - minutesOn(c, 0)
-        if (left > 0) am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, now + left * 60_000L, alarmIntent(c, "goal"))
+        if (left > 0) setExact(am, now + left * 60_000L, alarmIntent(c, "goal"))
+    }
+
+    fun scheduleBreak(c: Context, breakMin: Int) {
+        val am = c.getSystemService(android.app.AlarmManager::class.java)
+        setExact(am, System.currentTimeMillis() + breakMin * 60_000L, alarmIntent(c, "break"))
     }
 
     fun cancelAlarms(c: Context) {
         val am = c.getSystemService(android.app.AlarmManager::class.java)
-        am.cancel(alarmIntent(c, "len")); am.cancel(alarmIntent(c, "goal"))
+        am.cancel(alarmIntent(c, "len")); am.cancel(alarmIntent(c, "goal")); am.cancel(alarmIntent(c, "break"))
+    }
+
+    private fun enableDnd(c: Context) {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        if (!nm.isNotificationPolicyAccessGranted) return
+        try {
+            p(c).edit().putInt("focus_prev_dnd", nm.currentInterruptionFilter).apply()
+            nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+        } catch (_: Throwable) {}
+    }
+
+    private fun restoreDnd(c: Context) {
+        val prev = p(c).getInt("focus_prev_dnd", -1)
+        if (prev < 0) return
+        p(c).edit().remove("focus_prev_dnd").apply()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        if (!nm.isNotificationPolicyAccessGranted) return
+        try { nm.setInterruptionFilter(prev) } catch (_: Throwable) {}
     }
 
     /** Loud-enough alert (sound + vibration) shown as its own notification. */
@@ -89,6 +125,20 @@ object Focus {
         p(c).edit().putLong("focus_start", 0L).apply()
         c.getSystemService(NotificationManager::class.java).cancel(31)
         cancelAlarms(c)
+        restoreDnd(c)
+        DigestScheduler.flushQuietBatch(c)
+        FocusTile.refresh(c)
+    }
+
+    fun exportCsv(c: Context): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        val sb = StringBuilder("start,end,minutes,activity\n")
+        for (s in sessions(c)) {
+            val mins = (s.ms / 60_000).coerceAtLeast(1)
+            val act = s.act.replace("\"", "\"\"")
+            sb.append("${fmt.format(java.util.Date(s.start))},${fmt.format(java.util.Date(s.end))},$mins,\"$act\"\n")
+        }
+        return sb.toString()
     }
 
     fun delete(c: Context, s: Session) = save(c, sessions(c).filterNot { it.start == s.start })
@@ -135,20 +185,65 @@ object Focus {
     }
 }
 
-/** Fires when the chosen session length is over, or when today's goal is reached. */
+/** Fires when the chosen session length is over, today's goal is reached, a break ends, or on reboot. */
 class FocusAlarm : android.content.BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        if (Focus.running(c) == 0L) return
-        when (i.getStringExtra("kind")) {
-            "len" -> {
-                Focus.alert(c, c.getString(R.string.fo_len_done_t), c.getString(R.string.fo_len_done, Focus.hm(Focus.lengthMin(c).toLong()), Focus.activity(c)))
-                if (Tools.prefs(c).getBoolean("focus_autostop", false)) Focus.stop(c)
+        val act = i.action
+        if (act == Intent.ACTION_BOOT_COMPLETED || act == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            if (Focus.running(c) != 0L) {
+                Focus.notify(c)
+                Focus.schedule(c)
             }
-            "goal" -> if (!Tools.prefs(c).getBoolean("focus_goal_told", false) && Focus.minutesOn(c, 0) >= Focus.goalMin(c)) {
-                Tools.prefs(c).edit().putBoolean("focus_goal_told", true).apply()
-                Focus.alert(c, c.getString(R.string.fo_goal_alert_t), c.getString(R.string.fo_goal_done, Focus.hm(Focus.minutesOn(c, 0))))
-            } else Focus.schedule(c)
+            return
         }
+        when (i.getStringExtra("kind")) {
+            "break" -> {
+                Focus.alert(c, c.getString(R.string.fo_break_done_t), c.getString(R.string.fo_break_done))
+                return
+            }
+            "len" -> {
+                if (Focus.running(c) == 0L) return
+                val len = Focus.lengthMin(c)
+                Focus.alert(c, c.getString(R.string.fo_len_done_t), c.getString(R.string.fo_len_done, Focus.hm(len.toLong()), Focus.activity(c)))
+                if (Tools.prefs(c).getBoolean("focus_autostop", false)) Focus.stop(c)
+                if (Tools.prefs(c).getBoolean("focus_break", false)) {
+                    val breakMin = if (len <= 30) 5 else 10
+                    Focus.scheduleBreak(c, breakMin)
+                }
+            }
+            "goal" -> {
+                if (Focus.running(c) == 0L) return
+                if (!Tools.prefs(c).getBoolean("focus_goal_told", false) && Focus.minutesOn(c, 0) >= Focus.goalMin(c)) {
+                    Tools.prefs(c).edit().putBoolean("focus_goal_told", true).apply()
+                    Focus.alert(c, c.getString(R.string.fo_goal_alert_t), c.getString(R.string.fo_goal_done, Focus.hm(Focus.minutesOn(c, 0))))
+                } else Focus.schedule(c)
+            }
+        }
+    }
+}
+
+class FocusTile : android.service.quicksettings.TileService() {
+    override fun onStartListening() {
+        super.onStartListening()
+        qsTile?.apply {
+            val running = Focus.running(this@FocusTile)
+            state = if (running != 0L) android.service.quicksettings.Tile.STATE_ACTIVE else android.service.quicksettings.Tile.STATE_INACTIVE
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                subtitle = if (running != 0L) "${Focus.activity(this@FocusTile)} · ${Focus.fmt(System.currentTimeMillis() - running)}" else getString(R.string.fo_ready)
+            }
+            updateTile()
+        }
+    }
+
+    override fun onClick() {
+        if (Focus.running(this) != 0L) Focus.stop(this) else Focus.start(this)
+        onStartListening()
+    }
+
+    companion object {
+        fun refresh(c: Context) = try {
+            requestListeningState(c, android.content.ComponentName(c, FocusTile::class.java))
+        } catch (_: Throwable) {}
     }
 }
 
@@ -200,6 +295,11 @@ class FocusActivity : Activity() {
                 text = getString(R.string.fo_autostop); typeface = sahlFont(); setTextColor(getColor(R.color.text))
                 isChecked = Tools.prefs(this@FocusActivity).getBoolean("focus_autostop", false)
                 setOnCheckedChangeListener { _, on -> Tools.prefs(this@FocusActivity).edit().putBoolean("focus_autostop", on).apply() }
+            })
+            if (len > 0) addView(android.widget.Switch(this@FocusActivity).apply {
+                text = getString(R.string.fo_break_opt); typeface = sahlFont(); setTextColor(getColor(R.color.text))
+                isChecked = Tools.prefs(this@FocusActivity).getBoolean("focus_break", false)
+                setOnCheckedChangeListener { _, on -> Tools.prefs(this@FocusActivity).edit().putBoolean("focus_break", on).apply() }
             })
             if (running && len > 0) {
                 val left = Focus.running(this@FocusActivity) + len * 60_000L - System.currentTimeMillis()
@@ -266,6 +366,19 @@ class FocusActivity : Activity() {
                 isChecked = Tools.prefs(this@FocusActivity).getBoolean("focus_awake", false)
                 setOnCheckedChangeListener { _, on -> Tools.prefs(this@FocusActivity).edit().putBoolean("focus_awake", on).apply(); draw() }
             })
+            addView(android.widget.Switch(this@FocusActivity).apply {
+                text = getString(R.string.fo_dnd_opt); typeface = sahlFont(); setTextColor(getColor(R.color.text))
+                isChecked = Tools.prefs(this@FocusActivity).getBoolean("focus_dnd", false)
+                setOnCheckedChangeListener { _, on ->
+                    val nm = getSystemService(NotificationManager::class.java)
+                    if (on && !nm.isNotificationPolicyAccessGranted) {
+                        isChecked = false
+                        startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                    } else {
+                        Tools.prefs(this@FocusActivity).edit().putBoolean("focus_dnd", on).apply()
+                    }
+                }
+            })
         })
 
         // Last 7 days
@@ -318,6 +431,7 @@ class FocusActivity : Activity() {
                     r.addView(sahlButton("✕") { Focus.delete(this@FocusActivity, s); draw() })
                     addView(r)
                 }
+                addView(sahlButton(getString(R.string.fo_export_csv)) { shareText(Focus.exportCsv(this@FocusActivity)) })
             })
         }
         update()

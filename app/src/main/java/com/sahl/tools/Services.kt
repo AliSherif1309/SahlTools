@@ -39,8 +39,18 @@ class VolumeLockService : Service() {
     )
     private val locked = HashMap<Int, Int>()
     private lateinit var am: AudioManager
+    private val h = Handler(Looper.getMainLooper())
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) = restore()
+    }
+    private val observer = object : android.database.ContentObserver(h) {
+        override fun onChange(selfChange: Boolean) = restore()
+    }
+    private val poll = object : Runnable {
+        override fun run() {
+            restore()
+            h.postDelayed(this, 1500L)
+        }
     }
 
     override fun onBind(i: Intent?): android.os.IBinder? = null
@@ -52,6 +62,10 @@ class VolumeLockService : Service() {
         val f = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_EXPORTED)
         else registerReceiver(receiver, f)
+        try {
+            contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, observer)
+        } catch (_: Throwable) {}
+        h.postDelayed(poll, 1500L)
         Tools.setOn(this, Tools.VOLUME, true)
     }
 
@@ -68,6 +82,8 @@ class VolumeLockService : Service() {
     }
 
     override fun onDestroy() {
+        h.removeCallbacks(poll)
+        try { contentResolver.unregisterContentObserver(observer) } catch (_: Throwable) {}
         unregisterReceiver(receiver)
         Tools.setOn(this, Tools.VOLUME, false)
         super.onDestroy()

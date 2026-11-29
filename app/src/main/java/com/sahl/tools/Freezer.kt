@@ -39,8 +39,14 @@ object Shell {
         val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
         m.isAccessible = true
         val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
-        val out = p.inputStream.bufferedReader().readText() + p.errorStream.bufferedReader().readText()
-        p.waitFor() to out.trim()
+        val err = StringBuilder()
+        val errThread = Thread {
+            try { err.append(p.errorStream.bufferedReader().readText()) } catch (_: Throwable) {}
+        }.apply { start() }
+        val out = p.inputStream.bufferedReader().readText()
+        errThread.join(5000)
+        val code = p.waitFor()
+        code to (out + err.toString()).trim()
     } catch (e: Throwable) { -1 to (e.cause ?: e).toString() }
 }
 
@@ -48,10 +54,12 @@ object Shell {
 object Freezer {
     /** Apps that must never be frozen or removed, or the phone could stop working. */
     val protectedPkgs = setOf("android", "com.android.systemui", "com.android.phone", "com.android.settings", "com.sahl.tools",
-        "moe.shizuku.privileged.api", "com.android.providers.settings", "com.android.shell", "com.android.packageinstaller",
-        "com.google.android.packageinstaller", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
-        "com.android.networkstack", "com.google.android.networkstack", "com.android.bluetooth", "com.android.nfc",
-        "com.huawei.android.launcher", "com.hihonor.android.launcher", "com.android.server.telecom", "com.android.inputmethod.latin")
+        "com.sahl.home", "moe.shizuku.privileged.api", "com.android.providers.settings", "com.android.shell", "com.android.packageinstaller",
+        "com.google.android.packageinstaller", "com.android.permissioncontroller",
+        "com.android.networkstack", "com.android.bluetooth", "com.android.nfc",
+        "com.huawei.android.launcher", "com.hihonor.android.launcher", "com.google.android.apps.nexuslauncher",
+        "com.sec.android.app.launcher", "com.miui.home", "com.android.launcher3", "com.oneplus.launcher", "com.oppo.launcher",
+        "com.android.server.telecom", "com.android.inputmethod.latin")
 
     fun list(c: Context): MutableSet<String> = Tools.prefs(c).getStringSet("freezeList", emptySet())!!.toMutableSet()
     fun save(c: Context, s: Set<String>) { Tools.prefs(c).edit().putStringSet("freezeList", s).apply(); refreshTile(c) }

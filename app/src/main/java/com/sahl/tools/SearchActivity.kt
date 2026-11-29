@@ -1,7 +1,11 @@
 package com.sahl.tools
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -10,36 +14,65 @@ import android.service.quicksettings.TileService
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
-import android.widget.*
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.pow
 
 /**
- * Sahl Search — one box that searches every Sahl app through Sahl Union:
- * people (Sahl Contacts), calls and call notes (Sahl Phone), message text (Sahl Messages), files (Sahl Files).
+ * Sahl Search — Spotlight/Raycast for Android:
+ * Instant math/units/digit answers, Installed Apps, Sahl Digest notifications,
+ * and parallel Sahl Union search (Contacts, Messages, Phone, Files).
  */
 class SearchActivity : SahlActivity() {
-    private data class Hit(val kind: String, val title: String, val sub: String, val date: Long, val action: String, val key: String, val value: String, val pkg: String)
-    private data class Source(val authority: String, val label: Int, val icon: Int)
+    private data class Hit(
+        val kind: String,
+        val title: String,
+        val sub: String,
+        val date: Long,
+        val action: String,
+        val key: String,
+        val value: String,
+        val pkg: String,
+        val appIcon: Drawable? = null
+    )
+    private data class Source(val id: String, val authority: String?, val label: Int, val icon: Int)
+    private data class AppEntry(val label: String, val pkg: String, val icon: Drawable?)
 
     private val sources = listOf(
-        Source("com.sahl.contacts.union", R.string.s_people, R.drawable.ic_people),
-        Source("com.sahl.messages.union", R.string.s_messages, R.drawable.ic_chat),
-        Source("com.sahl.phone.union", R.string.s_calls, R.drawable.ic_call),
-        Source("com.sahl.files.union", R.string.s_files, R.drawable.ic_note))
+        Source("apps", null, R.string.s_apps, R.drawable.ic_apps),
+        Source("people", "com.sahl.contacts.union", R.string.s_people, R.drawable.ic_people),
+        Source("messages", "com.sahl.messages.union", R.string.s_messages, R.drawable.ic_chat),
+        Source("calls", "com.sahl.phone.union", R.string.s_calls, R.drawable.ic_call),
+        Source("files", "com.sahl.files.union", R.string.s_files, R.drawable.ic_note),
+        Source("digest", null, R.string.dg_t, R.drawable.ic_digest)
+    )
 
     private val main = Handler(Looper.getMainLooper())
+    private val pool = Executors.newFixedThreadPool(6)
     private lateinit var results: LinearLayout
     private lateinit var hint: TextView
     private var generation = 0
+    @Volatile private var cachedApps: List<AppEntry>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col(R.color.bg)) }
         root.addView(header(getString(R.string.s_title), false))
-        val (box, et) = searchBox(getString(R.string.s_hint)) { q -> main.removeCallbacksAndMessages(null); main.postDelayed({ run(q) }, 250) }
+        val (box, et) = searchBox(getString(R.string.s_hint)) { q ->
+            main.removeCallbacksAndMessages(null)
+            main.postDelayed({ run(q) }, 180)
+        }
         root.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), px(4), px(16), px(8)) })
         hint = text(getString(R.string.s_intro), 14f, col(R.color.sub)).apply { gravity = Gravity.CENTER; setPadding(px(24), px(40), px(24), 0) }
         root.addView(hint)
@@ -49,33 +82,114 @@ class SearchActivity : SahlActivity() {
         et.requestFocus()
         et.postDelayed({ getSystemService(InputMethodManager::class.java)?.showSoftInput(et, 0) }, 150)
         intent.getStringExtra("q")?.let { et.setText(it) }
+        pool.execute { loadInstalledApps() }
+    }
+
+    override fun onDestroy() {
+        pool.shutdownNow()
+        super.onDestroy()
     }
 
     private fun run(q: String) {
         val gen = ++generation
         results.removeAllViews()
-        if (q.trim().length < 2) { hint.visibility = View.VISIBLE; return }
+        val trimmed = q.trim()
+        if (trimmed.length < 2) { hint.visibility = View.VISIBLE; return }
         hint.visibility = View.GONE
+        val quick = QuickAnswer.eval(trimmed)
+
         Thread {
-            val all = sources.map { s -> s to query(s.authority, q) }.filter { it.second.isNotEmpty() }
-            runOnUiThread { if (gen == generation) show(all) }
+            val tasks = sources.map { src ->
+                src to pool.submit(Callable {
+                    when (src.id) {
+                        "apps" -> queryApps(trimmed)
+                        "digest" -> queryDigest(trimmed)
+                        else -> queryProvider(src.authority!!, trimmed)
+                    }
+                })
+            }
+            val groups = tasks.mapNotNull { (src, fut) ->
+                val hits = try { fut.get(2500, TimeUnit.MILLISECONDS) } catch (_: Throwable) { emptyList() }
+                if (hits.isNotEmpty()) src to hits else null
+            }
+            runOnUiThread { if (gen == generation) show(quick, groups) }
         }.start()
     }
 
-    private fun query(authority: String, q: String): List<Hit> {
+    private fun loadInstalledApps(): List<AppEntry> {
+        cachedApps?.let { return it }
+        val pm = packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = try {
+            pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+        } catch (_: Throwable) { emptyList() }
+        val list = resolved
+            .distinctBy { it.activityInfo.packageName }
+            .filter { it.activityInfo.packageName != packageName }
+            .map {
+                AppEntry(
+                    label = it.loadLabel(pm).toString(),
+                    pkg = it.activityInfo.packageName,
+                    icon = try { it.loadIcon(pm) } catch (_: Throwable) { null }
+                )
+            }
+            .sortedBy { it.label.lowercase() }
+        cachedApps = list
+        return list
+    }
+
+    private fun queryApps(q: String): List<Hit> {
+        val words = q.lowercase().split(' ').filter { it.isNotBlank() }
+        return loadInstalledApps()
+            .filter { app ->
+                val hay = "${app.label} ${app.pkg}".lowercase()
+                words.all { hay.contains(it) }
+            }
+            .take(8)
+            .map { Hit("app", it.label, it.pkg, 0L, "LAUNCH_APP", "", "", it.pkg, it.icon) }
+    }
+
+    private fun queryDigest(q: String): List<Hit> = try {
+        DigestStore.get(this).searchAll(q, 12).map { item ->
+            val sub = listOf(item.appName, item.body).filter { it.isNotBlank() }.joinToString(" · ")
+            Hit("digest", item.title.ifBlank { item.appName }, sub, item.postedAt, "OPEN_DIGEST", "", "", item.pkg)
+        }
+    } catch (_: Throwable) { emptyList() }
+
+    private fun queryProvider(authority: String, q: String): List<Hit> {
         val out = ArrayList<Hit>()
         try {
-            contentResolver.query(Uri.parse("content://$authority/search?q=" + Uri.encode(q.trim())), null, null, null, null)?.use { c: Cursor ->
-                while (c.moveToNext()) out.add(Hit(c.getString(0) ?: "", c.getString(1) ?: "", c.getString(2) ?: "", c.getLong(3),
-                    c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "", c.getString(7) ?: ""))
+            contentResolver.query(Uri.parse("content://$authority/search?q=" + Uri.encode(q)), null, null, null, null)?.use { c: Cursor ->
+                while (c.moveToNext()) out.add(
+                    Hit(
+                        c.getString(0) ?: "", c.getString(1) ?: "", c.getString(2) ?: "", c.getLong(3),
+                        c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "", c.getString(7) ?: ""
+                    )
+                )
             }
-        } catch (e: Exception) { }
+        } catch (_: Exception) { }
         return out
     }
 
-    private fun show(groups: List<Pair<Source, List<Hit>>>) {
+    private fun show(quick: Pair<String, String>?, groups: List<Pair<Source, List<Hit>>>) {
         results.removeAllViews()
-        if (groups.isEmpty()) {
+        if (quick != null) {
+            results.addView(label(getString(R.string.s_quick_answer)).apply { setPaddingRelative(px(6), px(10), 0, px(4)) })
+            val c = card()
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(px(4), px(6), px(4), px(6))
+                setOnClickListener {
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Sahl", quick.first))
+                    Toast.makeText(this@SearchActivity, R.string.copied, Toast.LENGTH_SHORT).show()
+                }
+            }.press(12f)
+            row.addView(text(quick.first, 22f, col(R.color.emerald), true))
+            row.addView(text(quick.second + "  ·  " + getString(R.string.s_tap_copy), 12.5f, col(R.color.sub)))
+            c.addView(row)
+            results.addView(c, LinearLayout.LayoutParams(-1, -2))
+        }
+        if (quick == null && groups.isEmpty()) {
             results.addView(text(getString(R.string.s_none), 15f, col(R.color.sub)).apply { gravity = Gravity.CENTER; setPadding(0, px(40), 0, 0) },
                 LinearLayout.LayoutParams(-1, -2))
             return
@@ -89,7 +203,11 @@ class SearchActivity : SahlActivity() {
                     gravity = Gravity.CENTER_VERTICAL; setPadding(px(2), px(10), px(2), px(10))
                     setOnClickListener { open(h) }
                 }.press(12f)
-                row.addView(icon(src.icon, col(R.color.emerald), 20))
+                if (h.appIcon != null) {
+                    row.addView(ImageView(this).apply { setImageDrawable(h.appIcon) }, LinearLayout.LayoutParams(px(28), px(28)))
+                } else {
+                    row.addView(icon(src.icon, col(R.color.emerald), 20))
+                }
                 val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, px(8), 0) }
                 t.addView(text(h.title, 16f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                 if (h.sub.isNotBlank()) t.addView(text(h.sub, 13f, col(R.color.sub)).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
@@ -109,13 +227,127 @@ class SearchActivity : SahlActivity() {
     }
 
     private fun open(h: Hit) {
-        try {
-            startActivity(Intent(h.action).setPackage(h.pkg).putExtra(h.key, h.value)
-                .apply { if (h.key == "id") h.value.toLongOrNull()?.let { putExtra("id", it) } })
-        } catch (e: Exception) {
-            try { packageManager.getLaunchIntentForPackage(h.pkg)?.let { startActivity(it) } } catch (x: Exception) { }
+        when (h.action) {
+            "LAUNCH_APP" -> try { packageManager.getLaunchIntentForPackage(h.pkg)?.let { startActivity(it) } } catch (_: Exception) {}
+            "OPEN_DIGEST" -> startActivity(Intent(this, DigestActivity::class.java))
+            else -> try {
+                startActivity(Intent(h.action).setPackage(h.pkg).putExtra(h.key, h.value)
+                    .apply { if (h.key == "id") h.value.toLongOrNull()?.let { putExtra("id", it) } })
+            } catch (_: Exception) {
+                try { packageManager.getLaunchIntentForPackage(h.pkg)?.let { startActivity(it) } } catch (_: Exception) { }
+            }
         }
     }
+}
+
+/** Offline Quick Answer engine: math expressions, unit conversions, and Arabic↔English digits. */
+object QuickAnswer {
+    private val unitRx = Regex("""^(-?\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s+(?:to|in)\s+([a-zA-Z]+)$""")
+
+    fun eval(raw: String): Pair<String, String>? {
+        val q = raw.trim()
+        // 1. Arabic <-> English digits if input contains Arabic-Indic digits
+        if (q.any { it in '٠'..'٩' }) {
+            val western = q.map { if (it in '٠'..'٩') ('0' + (it - '٠')) else it }.joinToString("")
+            return western to "Digits"
+        }
+        // 2. Unit conversion
+        unitRx.matchEntire(q.lowercase(Locale.US))?.let { m ->
+            val v = m.groupValues[1].toDoubleOrNull() ?: return null
+            val from = m.groupValues[2]
+            val to = m.groupValues[3]
+            convertUnit(v, from, to)?.let { res ->
+                return fmtNum(res) + " $to" to "$v $from → $to"
+            }
+        }
+        // 3. Math expression (must contain at least one operator)
+        if (q.any { it in "+-*/%^" } && q.all { it in "0123456789.+-*/%^() " }) {
+            evalMath(q)?.let { res ->
+                if (!res.isNaN() && !res.isInfinite()) return fmtNum(res) to q
+            }
+        }
+        return null
+    }
+
+    private fun fmtNum(v: Double): String {
+        val rounded = v.toLong()
+        return if (kotlin.math.abs(v - rounded) < 1e-9) rounded.toString()
+        else String.format(Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+    }
+
+    private fun convertUnit(v: Double, from: String, to: String): Double? = when (from to to) {
+        "km" to "mi" -> v * 0.621371
+        "mi" to "km" -> v / 0.621371
+        "m" to "ft" -> v * 3.28084
+        "ft" to "m" -> v / 3.28084
+        "cm" to "in" -> v / 2.54
+        "in" to "cm" -> v * 2.54
+        "kg" to "lb" -> v * 2.20462
+        "lb" to "kg" -> v / 2.20462
+        "g" to "oz" -> v / 28.3495
+        "oz" to "g" -> v * 28.3495
+        "c" to "f" -> v * 9.0 / 5.0 + 32.0
+        "f" to "c" -> (v - 32.0) * 5.0 / 9.0
+        "gb" to "mb" -> v * 1024.0
+        "mb" to "gb" -> v / 1024.0
+        "tb" to "gb" -> v * 1024.0
+        "gb" to "tb" -> v / 1024.0
+        else -> null
+    }
+
+    private class MathParser(private val s: String) {
+        var pos = 0
+
+        fun parseExpr(): Double {
+            var x = parseTerm()
+            while (pos < s.length) {
+                when (s[pos]) {
+                    '+' -> { pos++; x += parseTerm() }
+                    '-' -> { pos++; x -= parseTerm() }
+                    else -> return x
+                }
+            }
+            return x
+        }
+
+        private fun parseTerm(): Double {
+            var x = parseFactor()
+            while (pos < s.length) {
+                when (s[pos]) {
+                    '*' -> { pos++; x *= parseFactor() }
+                    '/' -> { pos++; x /= parseFactor() }
+                    '%' -> { pos++; x %= parseFactor() }
+                    else -> return x
+                }
+            }
+            return x
+        }
+
+        private fun parseFactor(): Double {
+            if (pos < s.length && s[pos] == '-') { pos++; return -parseFactor() }
+            if (pos < s.length && s[pos] == '+') { pos++; return parseFactor() }
+            var x: Double
+            if (pos < s.length && s[pos] == '(') {
+                pos++
+                x = parseExpr()
+                if (pos < s.length && s[pos] == ')') pos++
+            } else {
+                val start = pos
+                while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++
+                if (start == pos) throw IllegalArgumentException()
+                x = s.substring(start, pos).toDouble()
+            }
+            if (pos < s.length && s[pos] == '^') { pos++; x = x.pow(parseFactor()) }
+            return x
+        }
+    }
+
+    private fun evalMath(expr: String): Double? = try {
+        val s = expr.replace(" ", "")
+        val p = MathParser(s)
+        val res = p.parseExpr()
+        if (p.pos == s.length) res else null
+    } catch (_: Throwable) { null }
 }
 
 /** Quick Settings tile: open Sahl Search from anywhere. */
