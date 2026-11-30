@@ -465,6 +465,13 @@ class MainActivity : Activity() {
         add(R.string.save_t, R.string.save_d, R.drawable.ic_save)
         currentTitle = "✍  " + getString(R.string.sec_writing)
         current = section(col, currentTitle)
+        add(R.string.fn_t, R.string.fn_d, R.drawable.ic_note,
+            R.string.open to { startActivity(Intent(this, NotesActivity::class.java)) },
+            R.string.fn_bubble to {
+                if (!android.provider.Settings.canDrawOverlays(this)) startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                else FloatingNotesService.start(this)
+            },
+            R.string.add_tile to { addTile(NotesTile::class.java, R.string.fn_t, R.drawable.ic_note) })
         add(R.string.pr_t, R.string.pr_d, R.drawable.ic_proof,
             R.string.open to { startActivity(Intent(this, ProofActivity::class.java)) })
         add(R.string.th_t, R.string.th_d, R.drawable.ic_note,
