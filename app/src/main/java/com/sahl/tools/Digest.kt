@@ -583,6 +583,7 @@ class SahlDigestListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         io.execute {
+            OtpAutoCopy.handleNotification(this, sbn)
             recordPosted(sbn)
             notifyChanged()
         }

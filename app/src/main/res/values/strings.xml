@@ -617,4 +617,20 @@ Password: %2$s</string>
     <string name="fn_hide_bubble">Hide floating bubble</string>
     <string name="fn_reminder_channel">Note Reminders</string>
     <string name="fn_count">%1$d notes</string>
+    <string name="otp_t">OTP Auto-Copy</string>
+    <string name="otp_d">Detects verification codes from incoming notifications (Arabic &amp; English) and copies them to the clipboard for HeliBoard.</string>
+    <string name="otp_status_granted">Notification Access is granted</string>
+    <string name="otp_status_missing">Notification Access is NOT granted</string>
+    <string name="otp_status_desc">Sahl Tools reads incoming notifications locally on your phone to detect 4–8 digit verification codes. Nothing leaves your device.</string>
+    <string name="otp_open_access">Open Notification Access</string>
+    <string name="otp_master_switch">Auto-copy verification codes</string>
+    <string name="otp_autoclear_title">Auto-clear clipboard</string>
+    <string name="otp_autoclear_desc">Automatically clears the copied OTP after a delay (only if the clipboard still holds SahlOTP).</string>
+    <string name="otp_clear_off">Off</string>
+    <string name="otp_clear_60">60s</string>
+    <string name="otp_clear_120">120s</string>
+    <string name="otp_last_title">Last detected code</string>
+    <string name="otp_last_empty">No verification code detected in this session yet.</string>
+    <string name="otp_heliboard_title">HeliBoard tip</string>
+    <string name="otp_heliboard_tip">To see copied OTP codes right on HeliBoard\'s suggestion bar, enable HeliBoard Settings → Clipboard → Suggest clipboard content.</string>
 </resources>
