@@ -477,6 +477,8 @@ class MainActivity : Activity() {
         add(R.string.th_t, R.string.th_d, R.drawable.ic_note,
             R.string.open to { startActivity(Intent(this, TextHelperActivity::class.java)) },
             R.string.add_tile to { addTile(ClipboardTile::class.java, R.string.th_clear_clip, R.drawable.ic_note) })
+        add(R.string.otp_t, R.string.otp_d, R.drawable.ic_otp,
+            R.string.open to { startActivity(Intent(this, OtpAutoCopyActivity::class.java)) })
         currentTitle = "🎯  " + getString(R.string.sec_focus)
         current = section(col, currentTitle)
         add(R.string.dg_t, R.string.dg_d, R.drawable.ic_digest,

@@ -617,4 +617,20 @@
     <string name="fn_hide_bubble">إخفاء الفقاعة العائمة</string>
     <string name="fn_reminder_channel">تذكيرات الملاحظات</string>
     <string name="fn_count">%1$d ملاحظات</string>
+    <string name="otp_t">نسخ رموز التحقق تلقائيًا</string>
+    <string name="otp_d">يلتقط رموز التحقق من الإشعارات الواردة (عربي وإنجليزي) وينسخها إلى الحافظة لتظهر فورًا في شريط اقتراحات HeliBoard.</string>
+    <string name="otp_status_granted">إذن الوصول للإشعارات مفعّل</string>
+    <string name="otp_status_missing">إذن الوصول للإشعارات غير مفعّل</string>
+    <string name="otp_status_desc">يقرأ تطبيق أدوات سهل الإشعارات الواردة محليًا على هاتفك لاستخراج رموز التحقق من ٤ إلى ٨ أرقام. لا يغادر أي شيء جهازك.</string>
+    <string name="otp_open_access">فتح الوصول للإشعارات</string>
+    <string name="otp_master_switch">نسخ رموز التحقق تلقائيًا</string>
+    <string name="otp_autoclear_title">مسح الحافظة تلقائيًا</string>
+    <string name="otp_autoclear_desc">يمسح الرمز المنسوخ تلقائيًا بعد المدة المحددة (فقط إذا كانت الحافظة لا تزال تحتوي على SahlOTP).</string>
+    <string name="otp_clear_off">إيقاف</string>
+    <string name="otp_clear_60">60 ث</string>
+    <string name="otp_clear_120">120 ث</string>
+    <string name="otp_last_title">آخر رمز تم التقاطه</string>
+    <string name="otp_last_empty">لم يُلتقط أي رمز تحقق في هذه الجلسة بعد.</string>
+    <string name="otp_heliboard_title">تلميح HeliBoard</string>
+    <string name="otp_heliboard_tip">لإظهار رموز التحقق المنسوخة مباشرة في شريط اقتراحات HeliBoard، فعّل: إعدادات HeliBoard ← الحافظة ← اقتراح محتوى الحافظة.</string>
 </resources>
