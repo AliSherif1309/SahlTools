@@ -644,7 +644,7 @@ Password: %2$s</string>
     <string name="map_query_only">Place name found (no raw coordinates in link). Links will search by name.</string>
     <string name="map_find_coords">Find coordinates</string>
     <string name="map_finding_coords">Looking up coordinates…</string>
-    <string name="map_coords_not_found">Could not find coordinates for this place.</string>
+    <string name="map_coords_not_found">Exact coordinates not found — links below will search by place name.</string>
     <string name="map_share_all">Share all</string>
     <string name="map_copy_all">Copy all</string>
     <string name="map_copy_coords">Copy coords</string>

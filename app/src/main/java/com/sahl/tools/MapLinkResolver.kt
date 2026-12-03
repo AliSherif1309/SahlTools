@@ -1,17 +1,25 @@
 package com.sahl.tools
 
+import android.content.Context
+import android.location.Address
+import android.location.Geocoder
 import android.net.Uri
+import android.os.Build
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Safely follows short map/search links (e.g. `share.google/...`, `maps.app.goo.gl/...`)
- * without cookies and with private/loopback IP protection, and provides optional
- * on-demand OpenStreetMap Nominatim coordinate lookup when a link only carries a place name.
+ * without cookies and with private/loopback IP protection, and provides multi-source
+ * coordinate lookup (Android Geocoder, Photon, OpenStreetMap Nominatim) when a link
+ * only carries a place name.
  */
 object MapLinkResolver {
     private const val MAX_HOPS = 6
@@ -28,6 +36,10 @@ object MapLinkResolver {
     )
     private val embeddedGoogleUrlRegex = Regex(
         """https://(?:www\.)?google\.[a-z.]+/(?:maps|search)\?[^"'\s<>\\]+""",
+        RegexOption.IGNORE_CASE
+    )
+    private val relaxPrefixRegex = Regex(
+        """^(?:(?:فندق|مطعم|مقهى|كافيه|كوفي|كافتيريا|منتجع|شاليه|مول|سوق|حديقة|مسجد|جامع|مستشفى|عيادة|مركز|شركة|مكتب|معرض|محل|متجر|hotel|resort|restaurant|cafe|coffee\s+shop|mall|park|mosque|hospital|clinic|center|centre)\s+(?:و\s*|and\s+|&\s+)?)+""",
         RegexOption.IGNORE_CASE
     )
 
@@ -125,7 +137,108 @@ object MapLinkResolver {
         }
     }
 
-    /** Optional on-demand coordinate lookup via OpenStreetMap Nominatim. Blocking. */
+    /**
+     * Multi-source coordinate lookup for a place name. Blocking.
+     * Tries: Android [Geocoder] -> Komoot Photon -> OpenStreetMap Nominatim -> relaxed-query retry.
+     */
+    fun geocodePlace(context: Context, query: String): GeocodedPlace? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+
+        geocodeAndroidGeocoder(context, clean)?.let { return it }
+        geocodePhoton(clean)?.let { return it }
+        geocodeNominatim(clean)?.let { return it }
+
+        val relaxed = relaxPlaceQuery(clean) ?: return null
+        geocodeAndroidGeocoder(context, relaxed)?.let { return it }
+        geocodePhoton(relaxed)?.let { return it }
+        return geocodeNominatim(relaxed)
+    }
+
+    /** Strips generic leading venue-type prefixes (Arabic/English) to improve fuzzy geocoding fallback. */
+    fun relaxPlaceQuery(query: String): String? {
+        val trimmed = query.trim()
+        val stripped = relaxPrefixRegex.replace(trimmed, "")
+            .trim()
+            .trim('-', '·', '|', ',')
+            .trim()
+        if (stripped.length < 4 || stripped.equals(trimmed, ignoreCase = true)) return null
+        return stripped
+    }
+
+    private fun geocodeAndroidGeocoder(context: Context, query: String): GeocodedPlace? {
+        return try {
+            if (!Geocoder.isPresent()) return null
+            val geocoder = Geocoder(context.applicationContext, Locale.getDefault())
+            val addresses: List<Address> = if (Build.VERSION.SDK_INT >= 33) {
+                var result: List<Address> = emptyList()
+                val latch = CountDownLatch(1)
+                geocoder.getFromLocationName(query, 3, object : Geocoder.GeocodeListener {
+                    override fun onGeocode(addrs: MutableList<Address>) {
+                        result = addrs
+                        latch.countDown()
+                    }
+
+                    override fun onError(errorMessage: String?) {
+                        latch.countDown()
+                    }
+                })
+                latch.await(4, TimeUnit.SECONDS)
+                result
+            } else {
+                @Suppress("DEPRECATION")
+                geocoder.getFromLocationName(query, 3) ?: emptyList()
+            }
+            val first = addresses.firstOrNull { it.hasLatitude() && it.hasLongitude() } ?: return null
+            val label = first.getAddressLine(0)?.takeIf { it.isNotBlank() }
+                ?: listOfNotNull(first.featureName, first.locality, first.countryName)
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { query }
+            GeocodedPlace(first.latitude, first.longitude, label)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Fuzzy OSM-based geocoder via Komoot Photon. Blocking. */
+    fun geocodePhoton(query: String): GeocodedPlace? {
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = "https://photon.komoot.io/api/?limit=1&q=$encoded"
+            val con = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "SahlTools/${BuildConfig.VERSION_NAME} (Android)")
+                setRequestProperty("Accept", "application/json")
+            }
+            if (con.responseCode != 200) {
+                con.disconnect()
+                return null
+            }
+            val body = con.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            con.disconnect()
+            val features = JSONObject(body).optJSONArray("features") ?: return null
+            if (features.length() == 0) return null
+            val first = features.getJSONObject(0)
+            val coords = first.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return null
+            if (coords.length() < 2) return null
+            val lon = coords.getDouble(0)
+            val lat = coords.getDouble(1)
+            val props = first.optJSONObject("properties")
+            val name = listOfNotNull(
+                props?.optString("name")?.takeIf { it.isNotBlank() },
+                props?.optString("city")?.takeIf { it.isNotBlank() },
+                props?.optString("country")?.takeIf { it.isNotBlank() }
+            ).distinct().joinToString(", ").ifBlank { query }
+            GeocodedPlace(lat, lon, name)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Optional coordinate lookup via OpenStreetMap Nominatim. Blocking. */
     fun geocodeNominatim(query: String): GeocodedPlace? {
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
@@ -136,6 +249,7 @@ object MapLinkResolver {
                 readTimeout = 6000
                 setRequestProperty("User-Agent", "SahlTools/${BuildConfig.VERSION_NAME} (Android)")
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Language", "ar,en")
             }
             if (con.responseCode != 200) {
                 con.disconnect()

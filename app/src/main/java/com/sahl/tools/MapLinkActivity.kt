@@ -7,6 +7,7 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -101,7 +102,12 @@ class MapLinkActivity : Activity() {
                             ))
                         })
                     } else {
-                        renderLocation(parsed, hops, token)
+                        renderLocation(
+                            parsed,
+                            hops,
+                            token,
+                            autoLookup = !parsed.hasCoords && !parsed.query.isNullOrBlank()
+                        )
                     }
                 }
             }.start()
@@ -110,18 +116,30 @@ class MapLinkActivity : Activity() {
             if (parsed == null) {
                 results.addView(label(getString(R.string.map_no_location), 15f, R.color.sub))
             } else {
-                renderLocation(parsed, emptyList(), token)
+                renderLocation(
+                    parsed,
+                    emptyList(),
+                    token,
+                    autoLookup = !parsed.hasCoords && !parsed.query.isNullOrBlank()
+                )
             }
         }
     }
 
-    private fun renderLocation(loc: MapLinkConverter.MapLocation, hops: List<String>, token: Int) {
+    private fun renderLocation(
+        loc: MapLinkConverter.MapLocation,
+        hops: List<String>,
+        token: Int,
+        autoLookup: Boolean = false,
+        lookupFailed: Boolean = false
+    ) {
         results.removeAllViews()
         val links = MapLinkConverter.generateLinks(loc)
 
         // Summary card
         results.addSpaced(card().apply {
             addView(label("📍  " + loc.displayLabel, 18f, R.color.emerald, true).apply {
+                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 setTextIsSelectable(true)
             })
             if (loc.hasCoords) {
@@ -129,8 +147,22 @@ class MapLinkActivity : Activity() {
                     setPadding(0, dp(4), 0, 0)
                     setTextIsSelectable(true)
                 })
+                val matched = loc.matchedAddress?.takeIf { it.isNotBlank() && !it.equals(loc.query, ignoreCase = true) }
+                if (matched != null) {
+                    addView(label(matched, 12.5f, R.color.sub).apply {
+                        textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                        setPadding(0, dp(2), 0, 0)
+                        setTextIsSelectable(true)
+                    })
+                }
+            } else if (autoLookup && !loc.query.isNullOrBlank()) {
+                addView(label("⏳  " + getString(R.string.map_finding_coords), 13.5f, R.color.sub).apply {
+                    setPadding(0, dp(4), 0, 0)
+                })
+                lookupCoordsAsync(loc, hops, token)
             } else {
-                addView(label(getString(R.string.map_query_only), 13.5f, R.color.sub).apply {
+                val msg = if (lookupFailed) getString(R.string.map_coords_not_found) else getString(R.string.map_query_only)
+                addView(label(msg, 13.5f, R.color.sub).apply {
                     setPadding(0, dp(4), 0, 0)
                 })
                 val query = loc.query
@@ -139,24 +171,7 @@ class MapLinkActivity : Activity() {
                     findBtn.setOnClickListener {
                         findBtn.isEnabled = false
                         findBtn.text = "⏳  " + getString(R.string.map_finding_coords)
-                        Thread {
-                            val found = MapLinkResolver.geocodeNominatim(query)
-                            runOnUiThread {
-                                if (token != convertToken || isFinishing || isDestroyed) return@runOnUiThread
-                                if (found == null) {
-                                    findBtn.isEnabled = true
-                                    findBtn.text = "🔎  " + getString(R.string.map_find_coords)
-                                    Toast.makeText(this@MapLinkActivity, R.string.map_coords_not_found, Toast.LENGTH_SHORT).show()
-                                } else {
-                                    val updated = loc.copy(
-                                        lat = found.lat,
-                                        lng = found.lng,
-                                        query = loc.query ?: found.displayName
-                                    )
-                                    renderLocation(updated, hops, token)
-                                }
-                            }
-                        }.start()
+                        lookupCoordsAsync(loc, hops, token)
                     }
                     addView(findBtn)
                 }
@@ -191,6 +206,27 @@ class MapLinkActivity : Activity() {
         }
     }
 
+    private fun lookupCoordsAsync(loc: MapLinkConverter.MapLocation, hops: List<String>, token: Int) {
+        val query = loc.query?.takeIf { it.isNotBlank() } ?: return
+        Thread {
+            val found = MapLinkResolver.geocodePlace(applicationContext, query)
+            runOnUiThread {
+                if (token != convertToken || isFinishing || isDestroyed) return@runOnUiThread
+                if (found == null) {
+                    renderLocation(loc, hops, token, autoLookup = false, lookupFailed = true)
+                } else {
+                    val updated = loc.copy(
+                        lat = found.lat,
+                        lng = found.lng,
+                        query = loc.query ?: found.displayName,
+                        matchedAddress = found.displayName
+                    )
+                    renderLocation(updated, hops, token, autoLookup = false, lookupFailed = false)
+                }
+            }
+        }.start()
+    }
+
     private fun mapAppCard(link: MapLinkConverter.MapLink, installedPkg: String?) = card().apply {
         val header = LinearLayout(this@MapLinkActivity).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -212,8 +248,10 @@ class MapLinkActivity : Activity() {
         }
         addView(header)
 
-        addView(label(link.url, 13f, R.color.sub).apply {
+        addView(label(MapLinkConverter.formatDisplayUrl(link.url), 13f, R.color.sub).apply {
             setPadding(0, dp(6), 0, dp(4))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             setTextIsSelectable(true)
         })
 
