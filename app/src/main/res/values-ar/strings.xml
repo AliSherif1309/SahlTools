@@ -633,4 +633,22 @@
     <string name="otp_last_empty">لم يُلتقط أي رمز تحقق في هذه الجلسة بعد.</string>
     <string name="otp_heliboard_title">تلميح HeliBoard</string>
     <string name="otp_heliboard_tip">لإظهار رموز التحقق المنسوخة مباشرة في شريط اقتراحات HeliBoard، فعّل: إعدادات HeliBoard ← الحافظة ← اقتراح محتوى الحافظة.</string>
+    <string name="map_t">محوّل روابط الخرائط</string>
+    <string name="map_d">شارك رابط share.google أو خرائط جوجل أو أي موقع لتحويله إلى روابط لخرائط جوجل وWaze وOrganic Maps وOsmAnd وخرائط أبل وغيرها.</string>
+    <string name="share_map_links">فتح في الخرائط</string>
+    <string name="map_hint">الصق رابط share.google أو رابط خريطة أو إحداثيات أو اسم مكان…</string>
+    <string name="map_convert">تحويل</string>
+    <string name="map_empty">الصق أو شارك رابط موقع أو إحداثيات أو اسم مكان.</string>
+    <string name="map_resolving">جارٍ فك الرابط واستخراج الموقع…</string>
+    <string name="map_no_location">تعذّر استخراج موقع من هذا الرابط.</string>
+    <string name="map_query_only">تم العثور على اسم المكان (بدون إحداثيات في الرابط). ستبحث الروابط بالاسم.</string>
+    <string name="map_find_coords">جلب الإحداثيات</string>
+    <string name="map_finding_coords">جارٍ البحث عن الإحداثيات…</string>
+    <string name="map_coords_not_found">تعذّر العثور على إحداثيات لهذا المكان.</string>
+    <string name="map_share_all">مشاركة الكل</string>
+    <string name="map_copy_all">نسخ الكل</string>
+    <string name="map_copy_coords">نسخ الإحداثيات</string>
+    <string name="map_installed">مثبّت</string>
+    <string name="map_open_fail">لا يوجد تطبيق مثبّت لفتح هذا الرابط</string>
+    <string name="map_open_converter">روابط الخرائط</string>
 </resources>

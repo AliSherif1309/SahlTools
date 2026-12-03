@@ -633,4 +633,22 @@ Password: %2$s</string>
     <string name="otp_last_empty">No verification code detected in this session yet.</string>
     <string name="otp_heliboard_title">HeliBoard tip</string>
     <string name="otp_heliboard_tip">To see copied OTP codes right on HeliBoard\'s suggestion bar, enable HeliBoard Settings → Clipboard → Suggest clipboard content.</string>
+    <string name="map_t">Map Link Converter</string>
+    <string name="map_d">Share a share.google, Google Maps, or location link to generate links for Google Maps, Waze, Organic Maps, OsmAnd, Apple Maps, and more.</string>
+    <string name="share_map_links">Open in Maps</string>
+    <string name="map_hint">Paste a share.google link, map link, coordinates, or place name…</string>
+    <string name="map_convert">Convert</string>
+    <string name="map_empty">Paste or share a location link, coordinates, or place name.</string>
+    <string name="map_resolving">Resolving location link…</string>
+    <string name="map_no_location">Could not extract a location from this link.</string>
+    <string name="map_query_only">Place name found (no raw coordinates in link). Links will search by name.</string>
+    <string name="map_find_coords">Find coordinates</string>
+    <string name="map_finding_coords">Looking up coordinates…</string>
+    <string name="map_coords_not_found">Could not find coordinates for this place.</string>
+    <string name="map_share_all">Share all</string>
+    <string name="map_copy_all">Copy all</string>
+    <string name="map_copy_coords">Copy coords</string>
+    <string name="map_installed">Installed</string>
+    <string name="map_open_fail">No app found to open this link</string>
+    <string name="map_open_converter">Map links</string>
 </resources>
