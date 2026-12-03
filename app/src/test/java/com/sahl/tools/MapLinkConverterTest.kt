@@ -130,4 +130,38 @@ class MapLinkConverterTest {
 
         assertNull(MapLinkConverter.parse("   "))
     }
+
+    @Test
+    fun formatsDisplayUrlWithReadableArabicAndHandlesMalformedPercent() {
+        val encoded = "https://www.google.com/maps/search/?api=1&query=%D9%81%D9%86%D8%AF%D9%82+%D9%88%D9%85%D8%B7%D8%B9%D9%85+%D9%82%D8%B5%D8%B1+%D8%A7%D9%84%D8%AC%D8%A7%D8%AF%D8%B1%D9%8A%D8%A9"
+        assertEquals(
+            "https://www.google.com/maps/search/?api=1&query=فندق ومطعم قصر الجادرية",
+            MapLinkConverter.formatDisplayUrl(encoded)
+        )
+        assertEquals(
+            "https://example.com/100%done?q=a b",
+            MapLinkConverter.formatDisplayUrl("https://example.com/100%done?q=a+b")
+        )
+    }
+
+    @Test
+    fun extractsLudocidForGoogleMapsWhenNoCoords() {
+        val raw = "https://share.google/SMTIqwRDYHoCZAqck"
+        val resolved = "https://www.google.com/search?q=%D9%81%D9%86%D8%AF%D9%82+%D9%82%D8%B5%D8%B1&ludocid=123456789012345"
+        val loc = MapLinkConverter.parse(raw, resolved)
+        assertNotNull(loc)
+        assertEquals("123456789012345", loc!!.cid)
+
+        val links = MapLinkConverter.generateLinks(loc)
+        val gmaps = links.first { it.app == MapLinkConverter.MapApp.GOOGLE_MAPS }
+        assertEquals("https://maps.google.com/?cid=123456789012345", gmaps.url)
+    }
+
+    @Test
+    fun relaxesArabicAndEnglishVenuePrefixes() {
+        assertEquals("قصر الجادرية", MapLinkResolver.relaxPlaceQuery("فندق ومطعم قصر الجادرية"))
+        assertEquals("Al Fanar", MapLinkResolver.relaxPlaceQuery("Restaurant Al Fanar"))
+        assertNull(MapLinkResolver.relaxPlaceQuery("قصر الجادرية"))
+        assertNull(MapLinkResolver.relaxPlaceQuery("فندق أب"))
+    }
 }

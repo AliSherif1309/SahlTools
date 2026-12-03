@@ -644,7 +644,7 @@
     <string name="map_query_only">تم العثور على اسم المكان (بدون إحداثيات في الرابط). ستبحث الروابط بالاسم.</string>
     <string name="map_find_coords">جلب الإحداثيات</string>
     <string name="map_finding_coords">جارٍ البحث عن الإحداثيات…</string>
-    <string name="map_coords_not_found">تعذّر العثور على إحداثيات لهذا المكان.</string>
+    <string name="map_coords_not_found">تعذّر العثور على إحداثيات دقيقة — ستبحث الروابط أدناه باسم المكان.</string>
     <string name="map_share_all">مشاركة الكل</string>
     <string name="map_copy_all">نسخ الكل</string>
     <string name="map_copy_coords">نسخ الإحداثيات</string>

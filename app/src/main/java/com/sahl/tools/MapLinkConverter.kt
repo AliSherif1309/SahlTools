@@ -36,7 +36,9 @@ object MapLinkConverter {
         val lng: Double? = null,
         val query: String? = null,
         val sourceUrl: String = "",
-        val resolvedUrl: String = ""
+        val resolvedUrl: String = "",
+        val cid: String? = null,
+        val matchedAddress: String? = null
     ) {
         val hasCoords: Boolean get() = lat != null && lng != null
 
@@ -265,13 +267,18 @@ object MapLinkConverter {
             query = fallbackLabel
         }
 
-        if (lat == null && query.isNullOrBlank()) return null
+        val cid = (queryParams["ludocid"] ?: queryParams["cid"])
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+
+        if (lat == null && query.isNullOrBlank() && cid == null) return null
         return MapLocation(
             lat = lat,
             lng = lng,
             query = query,
             sourceUrl = sourceUrl.ifBlank { url },
-            resolvedUrl = url
+            resolvedUrl = url,
+            cid = cid
         )
     }
 
@@ -322,6 +329,7 @@ object MapLinkConverter {
         // Google Maps
         val gmapsUrl = when {
             coords != null -> "https://www.google.com/maps/search/?api=1&query=$coords"
+            !loc.cid.isNullOrBlank() -> "https://maps.google.com/?cid=${loc.cid}"
             encQ != null -> "https://www.google.com/maps/search/?api=1&query=$encQ"
             else -> null
         }
@@ -410,6 +418,58 @@ object MapLinkConverter {
         for (link in links) {
             append("\n\n").append(link.app.displayName).append(":\n").append(link.url)
         }
+    }
+
+    /**
+     * Returns a human-readable version of [url] for on-screen display by decoding
+     * percent-encoded UTF-8 text (and `+` inside the query string), while leaving
+     * malformed escape sequences untouched. Never use for intent/clipboard/network URLs.
+     */
+    fun formatDisplayUrl(url: String): String {
+        val qIdx = url.indexOf('?')
+        val hIdx = url.indexOf('#')
+        val splitIdx = when {
+            qIdx >= 0 && hIdx >= 0 -> minOf(qIdx, hIdx)
+            qIdx >= 0 -> qIdx
+            hIdx >= 0 -> hIdx
+            else -> -1
+        }
+        return if (splitIdx < 0) {
+            safeDecodePercent(url, plusAsSpace = false)
+        } else {
+            val base = safeDecodePercent(url.substring(0, splitIdx), plusAsSpace = false)
+            val tail = safeDecodePercent(url.substring(splitIdx), plusAsSpace = true)
+            base + tail
+        }
+    }
+
+    private fun safeDecodePercent(s: String, plusAsSpace: Boolean): String {
+        val sb = StringBuilder(s.length)
+        var i = 0
+        val bytes = ArrayList<Byte>()
+        fun flushBytes() {
+            if (bytes.isNotEmpty()) {
+                sb.append(String(bytes.toByteArray(), StandardCharsets.UTF_8))
+                bytes.clear()
+            }
+        }
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '%' && i + 2 < s.length) {
+                val hi = Character.digit(s[i + 1], 16)
+                val lo = Character.digit(s[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    bytes.add(((hi shl 4) or lo).toByte())
+                    i += 3
+                    continue
+                }
+            }
+            flushBytes()
+            sb.append(if (plusAsSpace && c == '+') ' ' else c)
+            i++
+        }
+        flushBytes()
+        return sb.toString()
     }
 
     private fun parseCoordPair(raw: String): Pair<Double, Double>? {
