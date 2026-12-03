@@ -131,7 +131,8 @@ class MapLinkActivity : Activity() {
         hops: List<String>,
         token: Int,
         autoLookup: Boolean = false,
-        lookupFailed: Boolean = false
+        lookupFailed: Boolean = false,
+        candidates: List<MapLinkResolver.GeocodedPlace> = emptyList()
     ) {
         results.removeAllViews()
         val links = MapLinkConverter.generateLinks(loc)
@@ -154,6 +155,19 @@ class MapLinkActivity : Activity() {
                         setPadding(0, dp(2), 0, 0)
                         setTextIsSelectable(true)
                     })
+                }
+                if (loc.coordsEstimated) {
+                    val controls = ArrayList<View>()
+                    if (candidates.size > 1) {
+                        controls.add(sahlButton(getString(R.string.map_change_match)) {
+                            showMatchPicker(loc, hops, token, candidates)
+                        })
+                    }
+                    controls.add(sahlButton(getString(R.string.map_use_name_only)) {
+                        val nameOnly = loc.copy(lat = null, lng = null, matchedAddress = null, coordsEstimated = false)
+                        renderLocation(nameOnly, hops, token, autoLookup = false, lookupFailed = false, candidates = candidates)
+                    })
+                    addView(row(*controls.toTypedArray()))
                 }
             } else if (autoLookup && !loc.query.isNullOrBlank()) {
                 addView(label("⏳  " + getString(R.string.map_finding_coords), 13.5f, R.color.sub).apply {
@@ -206,22 +220,67 @@ class MapLinkActivity : Activity() {
         }
     }
 
+    private fun showMatchPicker(
+        loc: MapLinkConverter.MapLocation,
+        hops: List<String>,
+        token: Int,
+        candidates: List<MapLinkResolver.GeocodedPlace>
+    ) {
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var dialogRef: android.app.AlertDialog? = null
+        for (c in candidates) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                addView(label(c.displayName, 14.5f, R.color.text, true).apply {
+                    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                })
+                addView(label("${c.lat}, ${c.lng}", 12.5f, R.color.sub).apply {
+                    setPadding(0, dp(2), 0, 0)
+                })
+                setOnClickListener {
+                    dialogRef?.dismiss()
+                    val updated = loc.copy(
+                        lat = c.lat,
+                        lng = c.lng,
+                        query = loc.query ?: c.displayName,
+                        matchedAddress = c.displayName,
+                        coordsEstimated = true
+                    )
+                    renderLocation(updated, hops, token, autoLookup = false, lookupFailed = false, candidates = candidates)
+                }
+            }
+            list.addView(item)
+        }
+        dialogRef = sahlDialog(
+            getString(R.string.map_choose_match),
+            list,
+            getString(R.string.map_use_name_only) to { d ->
+                d.dismiss()
+                val nameOnly = loc.copy(lat = null, lng = null, matchedAddress = null, coordsEstimated = false)
+                renderLocation(nameOnly, hops, token, autoLookup = false, lookupFailed = false, candidates = candidates)
+            }
+        )
+    }
+
     private fun lookupCoordsAsync(loc: MapLinkConverter.MapLocation, hops: List<String>, token: Int) {
         val query = loc.query?.takeIf { it.isNotBlank() } ?: return
         Thread {
-            val found = MapLinkResolver.geocodePlace(applicationContext, query)
+            val candidates = MapLinkResolver.geocodePlaces(applicationContext, query, loc.countryHint)
             runOnUiThread {
                 if (token != convertToken || isFinishing || isDestroyed) return@runOnUiThread
-                if (found == null) {
+                val first = candidates.firstOrNull()
+                if (first == null) {
                     renderLocation(loc, hops, token, autoLookup = false, lookupFailed = true)
                 } else {
                     val updated = loc.copy(
-                        lat = found.lat,
-                        lng = found.lng,
-                        query = loc.query ?: found.displayName,
-                        matchedAddress = found.displayName
+                        lat = first.lat,
+                        lng = first.lng,
+                        query = loc.query ?: first.displayName,
+                        matchedAddress = first.displayName,
+                        coordsEstimated = true
                     )
-                    renderLocation(updated, hops, token, autoLookup = false, lookupFailed = false)
+                    renderLocation(updated, hops, token, autoLookup = false, lookupFailed = false, candidates = candidates)
                 }
             }
         }.start()

@@ -158,10 +158,25 @@ class MapLinkConverterTest {
     }
 
     @Test
-    fun relaxesArabicAndEnglishVenuePrefixes() {
-        assertEquals("قصر الجادرية", MapLinkResolver.relaxPlaceQuery("فندق ومطعم قصر الجادرية"))
-        assertEquals("Al Fanar", MapLinkResolver.relaxPlaceQuery("Restaurant Al Fanar"))
-        assertNull(MapLinkResolver.relaxPlaceQuery("قصر الجادرية"))
-        assertNull(MapLinkResolver.relaxPlaceQuery("فندق أب"))
+    fun extractsCountryHintAndRanksNearbyCountryMatchesFirst() {
+        val raw = "https://share.google/SMTIqwRDYHoCZAqck"
+        val resolved = "https://www.google.com/search?q=%D9%81%D9%86%D8%AF%D9%82+%D9%88%D9%85%D8%B7%D8%B9%D9%85+%D9%82%D8%B5%D8%B1+%D8%A7%D9%84%D8%AC%D8%A7%D8%AF%D8%B1%D9%8A%D8%A9&gl=SA"
+        val loc = MapLinkConverter.parse(raw, resolved)
+        assertNotNull(loc)
+        assertEquals("sa", loc!!.countryHint)
+
+        val baghdad = MapLinkResolver.GeocodedPlace(33.286351, 44.398809, "Baghdad, Iraq", "iq")
+        val mecca = MapLinkResolver.GeocodedPlace(21.4225, 39.8262, "Makkah, Saudi Arabia", "sa")
+        val meccaDup = MapLinkResolver.GeocodedPlace(21.4229, 39.8265, "Makkah Duplicate", "sa")
+
+        val ranked = MapLinkResolver.rankAndDeduplicate(
+            candidates = listOf(baghdad, mecca, meccaDup),
+            biasLat = 21.42,
+            biasLng = 39.82,
+            preferredCountry = "sa"
+        )
+        assertEquals(2, ranked.size)
+        assertEquals("Makkah, Saudi Arabia", ranked[0].displayName)
+        assertEquals("Baghdad, Iraq", ranked[1].displayName)
     }
 }
