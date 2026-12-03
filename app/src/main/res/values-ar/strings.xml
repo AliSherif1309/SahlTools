@@ -651,4 +651,7 @@
     <string name="map_installed">مثبّت</string>
     <string name="map_open_fail">لا يوجد تطبيق مثبّت لفتح هذا الرابط</string>
     <string name="map_open_converter">روابط الخرائط</string>
+    <string name="map_change_match">تغيير النتيجة</string>
+    <string name="map_choose_match">اختر الموقع المطابق</string>
+    <string name="map_use_name_only">البحث بالاسم فقط</string>
 </resources>

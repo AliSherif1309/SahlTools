@@ -651,4 +651,7 @@ Password: %2$s</string>
     <string name="map_installed">Installed</string>
     <string name="map_open_fail">No app found to open this link</string>
     <string name="map_open_converter">Map links</string>
+    <string name="map_change_match">Change match</string>
+    <string name="map_choose_match">Choose matching place</string>
+    <string name="map_use_name_only">Use name only</string>
 </resources>

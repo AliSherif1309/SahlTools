@@ -38,7 +38,9 @@ object MapLinkConverter {
         val sourceUrl: String = "",
         val resolvedUrl: String = "",
         val cid: String? = null,
-        val matchedAddress: String? = null
+        val matchedAddress: String? = null,
+        val countryHint: String? = null,
+        val coordsEstimated: Boolean = false
     ) {
         val hasCoords: Boolean get() = lat != null && lng != null
 
@@ -270,6 +272,10 @@ object MapLinkConverter {
         val cid = (queryParams["ludocid"] ?: queryParams["cid"])
             ?.trim()
             ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+        val countryHint = queryParams["gl"]
+            ?.trim()
+            ?.takeIf { it.length == 2 && it.all(Char::isLetter) }
+            ?.lowercase(Locale.US)
 
         if (lat == null && query.isNullOrBlank() && cid == null) return null
         return MapLocation(
@@ -278,7 +284,8 @@ object MapLinkConverter {
             query = query,
             sourceUrl = sourceUrl.ifBlank { url },
             resolvedUrl = url,
-            cid = cid
+            cid = cid,
+            countryHint = countryHint
         )
     }
 
