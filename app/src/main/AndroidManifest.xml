@@ -30,6 +30,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="http" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
     </queries>
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -113,6 +117,14 @@
         <activity android:name=".WifiActivity" android:exported="false" android:label="@string/wifi_t" />
         <activity android:name=".PickPhotosActivity" android:exported="false" android:theme="@style/Clear" />
         <activity android:name=".LinkActivity" android:exported="false" android:label="@string/link_t" />
+        <activity android:name=".MapLinkActivity" android:exported="true" android:label="@string/map_t"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter android:label="@string/share_map_links">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity android:name=".LinkPopupActivity" android:exported="true" android:label="@string/check_link"
             android:theme="@style/Popup" android:excludeFromRecents="true" android:taskAffinity="" android:documentLaunchMode="always">
             <intent-filter>

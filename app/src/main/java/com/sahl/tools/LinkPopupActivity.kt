@@ -106,6 +106,11 @@ class LinkPopupActivity : Activity() {
         actions.addView(action(getString(R.string.copy), false) { copy(current()) })
         actions.addView(action(getString(R.string.share), false) { shareText(current()) })
         col.addView(actions)
+        val mapShortcut = sahlButton("🗺  " + getString(R.string.map_open_converter)) {
+            startActivity(Intent(this, MapLinkActivity::class.java).putExtra("url", current()))
+            finish()
+        }.apply { tag = "mapShortcut"; visibility = View.GONE }
+        col.addView(mapShortcut)
         val sv = ScrollView(this).apply { clipToPadding = false; addView(col); isFillViewport = true }
         setContentView(sv)
         sv.applySafeInsets()
@@ -194,6 +199,8 @@ class LinkPopupActivity : Activity() {
             sahlButton(getString(R.string.pop_remove_all)) { query.forEach { it.third.isChecked = true } },
             sahlButton(getString(R.string.pop_keep_all)) { query.forEach { it.third.isChecked = false } }))
         hostView.text = u.host ?: url
+        window?.decorView?.findViewWithTag<View>("mapShortcut")?.visibility =
+            if (MapLinkConverter.isMapUrl(url) || MapLinkConverter.isMapUrl(original)) View.VISIBLE else View.GONE
         refresh()
     }
 

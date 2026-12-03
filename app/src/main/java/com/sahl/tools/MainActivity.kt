@@ -430,6 +430,8 @@ class MainActivity : Activity() {
             R.string.trusted_manage to { LinkActivity.showTrustedDialog(this) },
             R.string.vt_key_title to { LinkSafety.askKey(this) {} },
             R.string.change_opener to { LinkActivity.forgetBrowser(this); Toast.makeText(this, R.string.opener_reset, Toast.LENGTH_SHORT).show() })
+        add(R.string.map_t, R.string.map_d, R.drawable.ic_map,
+            R.string.open to { startActivity(Intent(this, MapLinkActivity::class.java)) })
         add(R.string.scan_t, R.string.scan_d, R.drawable.ic_scan,
             R.string.open to { startActivity(Intent(this, ScanActivity::class.java)) },
             R.string.add_tile to { addTile(ScanTile::class.java, R.string.scan_t, R.drawable.ic_scan) })
