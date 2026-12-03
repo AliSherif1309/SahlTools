@@ -87,68 +87,72 @@ object MapLinkResolver {
         null
     }
 
-    private fun fetchGetRedirectOrMeta(url: String): String? = try {
-        val con = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = false
-            connectTimeout = 5000
-            readTimeout = 5000
-            setRequestProperty("User-Agent", MOBILE_UA)
-        }
-        val code = con.responseCode
-        val loc = if (code in 300..399) con.getHeaderField("Location") else null
-        if (!loc.isNullOrBlank()) {
-            con.disconnect()
-            return loc
-        }
-        var htmlNext: String? = null
-        if (code in 200..299 && isShareShortener(url)) {
-            val bytes = con.inputStream.use { input ->
-                val buf = ByteArray(32768)
-                var total = 0
-                while (total < buf.size) {
-                    val r = input.read(buf, total, buf.size - total)
-                    if (r <= 0) break
-                    total += r
-                }
-                String(buf, 0, total, Charsets.UTF_8)
+    private fun fetchGetRedirectOrMeta(url: String): String? {
+        return try {
+            val con = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", MOBILE_UA)
             }
-            htmlNext = metaRefreshRegex.find(bytes)?.groupValues?.get(1)
-                ?: canonicalRegex.find(bytes)?.groupValues?.get(1)
-                ?: embeddedGoogleUrlRegex.find(bytes)?.value
+            val code = con.responseCode
+            val loc = if (code in 300..399) con.getHeaderField("Location") else null
+            if (!loc.isNullOrBlank()) {
+                con.disconnect()
+                return loc
+            }
+            var htmlNext: String? = null
+            if (code in 200..299 && isShareShortener(url)) {
+                val bytes = con.inputStream.use { input ->
+                    val buf = ByteArray(32768)
+                    var total = 0
+                    while (total < buf.size) {
+                        val r = input.read(buf, total, buf.size - total)
+                        if (r <= 0) break
+                        total += r
+                    }
+                    String(buf, 0, total, Charsets.UTF_8)
+                }
+                htmlNext = metaRefreshRegex.find(bytes)?.groupValues?.get(1)
+                    ?: canonicalRegex.find(bytes)?.groupValues?.get(1)
+                    ?: embeddedGoogleUrlRegex.find(bytes)?.value
+            }
+            con.disconnect()
+            htmlNext?.replace("&amp;", "&")?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
         }
-        con.disconnect()
-        htmlNext?.replace("&amp;", "&")?.takeIf { it.isNotBlank() }
-    } catch (_: Throwable) {
-        null
     }
 
     /** Optional on-demand coordinate lookup via OpenStreetMap Nominatim. Blocking. */
-    fun geocodeNominatim(query: String): GeocodedPlace? = try {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=$encoded"
-        val con = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 6000
-            readTimeout = 6000
-            setRequestProperty("User-Agent", "SahlTools/${BuildConfig.VERSION_NAME} (Android)")
-            setRequestProperty("Accept", "application/json")
-        }
-        if (con.responseCode != 200) {
+    fun geocodeNominatim(query: String): GeocodedPlace? {
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=$encoded"
+            val con = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "SahlTools/${BuildConfig.VERSION_NAME} (Android)")
+                setRequestProperty("Accept", "application/json")
+            }
+            if (con.responseCode != 200) {
+                con.disconnect()
+                return null
+            }
+            val body = con.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             con.disconnect()
-            return null
+            val arr = JSONArray(body)
+            if (arr.length() == 0) return null
+            val first = arr.getJSONObject(0)
+            val lat = first.getString("lat").toDoubleOrNull() ?: return null
+            val lon = first.getString("lon").toDoubleOrNull() ?: return null
+            val name = first.optString("display_name", query)
+            GeocodedPlace(lat, lon, name)
+        } catch (_: Throwable) {
+            null
         }
-        val body = con.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        con.disconnect()
-        val arr = JSONArray(body)
-        if (arr.length() == 0) return null
-        val first = arr.getJSONObject(0)
-        val lat = first.getString("lat").toDoubleOrNull() ?: return null
-        val lon = first.getString("lon").toDoubleOrNull() ?: return null
-        val name = first.optString("display_name", query)
-        GeocodedPlace(lat, lon, name)
-    } catch (_: Throwable) {
-        null
     }
 
     private fun isPrivateOrLoopback(host: String): Boolean {
