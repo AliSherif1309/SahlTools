@@ -1,3 +1,4 @@
 *.keystore
 
 app/src/main/assets/en_words.txt
+.gradle/
