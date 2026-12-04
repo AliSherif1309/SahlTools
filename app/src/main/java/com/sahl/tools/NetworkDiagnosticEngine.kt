@@ -3,12 +3,17 @@ package com.sahl.tools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
@@ -89,13 +94,13 @@ data class DiagnosticProgress(
  * Pure-Kotlin, zero-bloat network diagnostic engine for detecting hotel/public Wi-Fi
  * restrictions (captive portals, DNS tampering, TLS/SNI DPI resets, and UDP/QUIC blocking).
  *
- * All network I/O runs on [Dispatchers.IO] with strict per-check timeouts (max 4s each).
+ * All network I/O runs on [Dispatchers.IO] with strict per-check timeouts (max 8s each).
  */
 class NetworkDiagnosticEngine(
     private val perCheckTimeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
     companion object {
-        const val DEFAULT_TIMEOUT_MS = 4_000L
+        const val DEFAULT_TIMEOUT_MS = 8_000L
         const val DEFAULT_DOMAIN = "youtube.com"
         private const val CAPTIVE_HTTPS_URL = "https://connectivitycheck.gstatic.com/generate_204"
         private const val CAPTIVE_HTTP_URL = "http://connectivitycheck.gstatic.com/generate_204"
@@ -444,6 +449,105 @@ class NetworkDiagnosticEngine(
         }.trim()
     }
 
+    internal class TimeoutTracker {
+        private val active = ConcurrentHashMap<String, String>()
+        private val logs = ConcurrentLinkedQueue<String>()
+
+        fun enter(key: String, description: String) {
+            active[key] = description
+        }
+
+        fun exit(key: String) {
+            active.remove(key)
+        }
+
+        fun record(line: String) {
+            logs.add(line)
+        }
+
+        fun stalledSteps(): List<String> = active.values.toList()
+
+        fun formatTimeoutDetails(timeoutMs: Long): String = buildString {
+            val stalled = active.values.toList()
+            if (stalled.isNotEmpty()) {
+                appendLine("Stalled at: ${stalled.joinToString("; ")} (after ${timeoutMs} ms)")
+            } else {
+                appendLine("Timed out after ${timeoutMs} ms")
+            }
+            for (line in logs) {
+                appendLine(line)
+            }
+        }.trim()
+    }
+
+    private fun isTimeoutException(t: Throwable?): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is SocketTimeoutException || cur is TimeoutCancellationException) return true
+            cur = cur.cause
+        }
+        return false
+    }
+
+    internal suspend fun executeCheckWithTimeout(
+        kind: CheckKind,
+        tracker: TimeoutTracker = TimeoutTracker(),
+        runner: suspend (TimeoutTracker) -> DiagnosticCheckResult,
+    ): DiagnosticCheckResult {
+        return try {
+            withTimeout(perCheckTimeoutMs) {
+                runner(tracker)
+            }
+        } catch (ce: CancellationException) {
+            if (ce is TimeoutCancellationException) {
+                val stalled = tracker.stalledSteps()
+                val summary = if (stalled.isNotEmpty()) {
+                    "Timed out / slow network (${stalled.joinToString(", ")})"
+                } else {
+                    "Timed out / slow network"
+                }
+                val tags = when (kind) {
+                    CheckKind.TLS_SNI_DPI -> setOf(TAG_TLS_TIMEOUT)
+                    CheckKind.UDP_QUIC -> setOf(TAG_QUIC_TIMEOUT)
+                    else -> emptySet()
+                }
+                DiagnosticCheckResult(
+                    kind = kind,
+                    status = CheckStatus.WARNING,
+                    latencyMs = perCheckTimeoutMs,
+                    summary = summary,
+                    rawDetails = tracker.formatTimeoutDetails(perCheckTimeoutMs),
+                    tags = tags,
+                )
+            } else {
+                throw ce
+            }
+        } catch (t: Throwable) {
+            if (isTimeoutException(t)) {
+                val stalled = tracker.stalledSteps()
+                val summary = if (stalled.isNotEmpty()) {
+                    "Timed out / slow network (${stalled.joinToString(", ")})"
+                } else {
+                    "Timed out / slow network"
+                }
+                DiagnosticCheckResult(
+                    kind = kind,
+                    status = CheckStatus.WARNING,
+                    latencyMs = perCheckTimeoutMs,
+                    summary = summary,
+                    rawDetails = tracker.formatTimeoutDetails(perCheckTimeoutMs),
+                )
+            } else {
+                DiagnosticCheckResult(
+                    kind = kind,
+                    status = CheckStatus.BLOCKED,
+                    summary = "Failed: ${t.javaClass.simpleName}",
+                    rawDetails = t.message ?: t.toString(),
+                )
+            }
+        }
+    }
+
     fun runDiagnostics(rawDomain: String? = null): Flow<DiagnosticProgress> = flow {
         val domain = sanitizeDomain(rawDomain)
         val stateMap = LinkedHashMap<CheckKind, DiagnosticCheckResult>()
@@ -457,11 +561,11 @@ class NetworkDiagnosticEngine(
 
         emit(DiagnosticProgress(domain, CheckKind.CAPTIVE_PORTAL, stateMap.toMap(), null, isRunning = true))
 
-        val steps: List<Pair<CheckKind, suspend () -> DiagnosticCheckResult>> = listOf(
-            CheckKind.CAPTIVE_PORTAL to { runCaptivePortalCheck() },
-            CheckKind.DNS_INTEGRITY to { runDnsIntegrityCheck(domain) },
-            CheckKind.TLS_SNI_DPI to { runTlsSniCheck(domain) },
-            CheckKind.UDP_QUIC to { runUdpQuicCheck(domain) },
+        val steps: List<Pair<CheckKind, suspend (TimeoutTracker) -> DiagnosticCheckResult>> = listOf(
+            CheckKind.CAPTIVE_PORTAL to { tracker -> runCaptivePortalCheck(tracker) },
+            CheckKind.DNS_INTEGRITY to { tracker -> runDnsIntegrityCheck(domain, tracker) },
+            CheckKind.TLS_SNI_DPI to { tracker -> runTlsSniCheck(domain, tracker) },
+            CheckKind.UDP_QUIC to { tracker -> runUdpQuicCheck(domain, tracker) },
         )
 
         for ((kind, runner) in steps) {
@@ -472,30 +576,7 @@ class NetworkDiagnosticEngine(
             )
             emit(DiagnosticProgress(domain, kind, stateMap.toMap(), null, isRunning = true))
 
-            val result = try {
-                withTimeout(perCheckTimeoutMs) {
-                    runner()
-                }
-            } catch (ce: CancellationException) {
-                if (ce is TimeoutCancellationException) {
-                    DiagnosticCheckResult(
-                        kind = kind,
-                        status = CheckStatus.BLOCKED,
-                        latencyMs = perCheckTimeoutMs,
-                        summary = "Timed out after ${perCheckTimeoutMs} ms",
-                        rawDetails = "Exceeded strict per-check timeout (${perCheckTimeoutMs} ms).",
-                    )
-                } else {
-                    throw ce
-                }
-            } catch (t: Throwable) {
-                DiagnosticCheckResult(
-                    kind = kind,
-                    status = CheckStatus.BLOCKED,
-                    summary = "Failed: ${t.javaClass.simpleName}",
-                    rawDetails = t.message ?: t.toString(),
-                )
-            }
+            val result = executeCheckWithTimeout(kind, TimeoutTracker(), runner)
             stateMap[kind] = result
             emit(DiagnosticProgress(domain, kind, stateMap.toMap(), null, isRunning = true))
         }
@@ -505,11 +586,18 @@ class NetworkDiagnosticEngine(
         emit(DiagnosticProgress(domain, null, stateMap.toMap(), verdict, isRunning = false))
     }.flowOn(Dispatchers.IO)
 
-    internal suspend fun runCaptivePortalCheck(): DiagnosticCheckResult = withContext(Dispatchers.IO) {
+    internal suspend fun runCaptivePortalCheck(
+        tracker: TimeoutTracker = TimeoutTracker(),
+    ): DiagnosticCheckResult = withContext(Dispatchers.IO) {
         val t0 = System.nanoTime()
-        val timeout = perCheckTimeoutMs.toInt()
+        val timeout = minOf(perCheckTimeoutMs.toInt(), 4_000)
         try {
-            val httpsCode = probeHttpStatus(CAPTIVE_HTTPS_URL, timeout, followRedirects = false)
+            tracker.enter("captive_https", "$CAPTIVE_HTTPS_URL (HTTPS probe)")
+            val httpsCode = try {
+                probeHttpStatus(CAPTIVE_HTTPS_URL, timeout, followRedirects = false)
+            } finally {
+                tracker.exit("captive_https")
+            }
             val elapsed = (System.nanoTime() - t0) / 1_000_000
             if (httpsCode == 204) {
                 return@withContext DiagnosticCheckResult(
@@ -530,15 +618,23 @@ class NetworkDiagnosticEngine(
                 tags = setOf(TAG_CAPTIVE_PORTAL),
             )
         } catch (httpsErr: Exception) {
+            tracker.record("GET $CAPTIVE_HTTPS_URL -> ${httpsErr.javaClass.simpleName}: ${httpsErr.message}")
+            var httpFallbackDetail = "not attempted"
+            var httpTimedOut = false
             // Check plain HTTP to distinguish captive portal redirect from complete offline state
             try {
+                tracker.enter("captive_http", "$CAPTIVE_HTTP_URL (HTTP fallback)")
                 val httpConn = (URL(CAPTIVE_HTTP_URL).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     connectTimeout = timeout
                     readTimeout = timeout
                     useCaches = false
                 }
-                val code = httpConn.responseCode
+                val code = try {
+                    httpConn.responseCode
+                } finally {
+                    tracker.exit("captive_http")
+                }
                 val location = httpConn.getHeaderField("Location")
                 httpConn.disconnect()
                 val elapsed = (System.nanoTime() - t0) / 1_000_000
@@ -553,10 +649,22 @@ class NetworkDiagnosticEngine(
                         tags = setOf(TAG_CAPTIVE_PORTAL),
                     )
                 }
-            } catch (_: Exception) {
-                // Fall through to blocked
+                httpFallbackDetail = "HTTP $code"
+            } catch (httpErr: Exception) {
+                httpTimedOut = isTimeoutException(httpErr)
+                httpFallbackDetail = "${httpErr.javaClass.simpleName}: ${httpErr.message}"
+                tracker.record("GET $CAPTIVE_HTTP_URL -> $httpFallbackDetail")
             }
             val elapsed = (System.nanoTime() - t0) / 1_000_000
+            if (isTimeoutException(httpsErr) || httpTimedOut) {
+                return@withContext DiagnosticCheckResult(
+                    kind = CheckKind.CAPTIVE_PORTAL,
+                    status = CheckStatus.WARNING,
+                    latencyMs = elapsed,
+                    summary = "Timed out / slow network",
+                    rawDetails = "Stalled on captive portal probe ($CAPTIVE_HTTPS_URL -> ${httpsErr.javaClass.simpleName}: ${httpsErr.message}; $CAPTIVE_HTTP_URL -> $httpFallbackDetail)",
+                )
+            }
             DiagnosticCheckResult(
                 kind = CheckKind.CAPTIVE_PORTAL,
                 status = CheckStatus.BLOCKED,
@@ -583,7 +691,15 @@ class NetworkDiagnosticEngine(
         }
     }
 
-    internal suspend fun runDnsIntegrityCheck(domain: String): DiagnosticCheckResult = withContext(Dispatchers.IO) {
+    private data class HostDnsProbe(
+        val assessment: DnsHostAssessment,
+        val details: List<String>,
+    )
+
+    internal suspend fun runDnsIntegrityCheck(
+        domain: String,
+        tracker: TimeoutTracker = TimeoutTracker(),
+    ): DiagnosticCheckResult = withContext(Dispatchers.IO) {
         val t0 = System.nanoTime()
         val domains = if (domain == DEFAULT_DOMAIN) {
             listOf("youtube.com", "manifest.googlevideo.com")
@@ -591,55 +707,100 @@ class NetworkDiagnosticEngine(
             listOf(domain)
         }
 
+        val timeout = minOf(perCheckTimeoutMs.toInt(), 3_500)
+
+        val hostResults = coroutineScope {
+            domains.map { host ->
+                async {
+                    val hostLines = ArrayList<String>()
+                    var sysDnsTimedOut = false
+                    var dohTimedOut = false
+
+                    tracker.enter("dns_sys_$host", "$host [System DNS]")
+                    val sysIps = try {
+                        InetAddress.getAllByName(host).mapNotNull { it.hostAddress }.distinct()
+                    } catch (e: Exception) {
+                        sysDnsTimedOut = isTimeoutException(e)
+                        val label = if (sysDnsTimedOut) "TIMED OUT" else "FAILED"
+                        val line = "$host [System DNS]: $label (${e.javaClass.simpleName}: ${e.message})"
+                        hostLines.add(line)
+                        tracker.record(line)
+                        emptyList()
+                    } finally {
+                        tracker.exit("dns_sys_$host")
+                    }
+                    if (sysIps.isNotEmpty()) {
+                        val line = "$host [System DNS]: ${sysIps.joinToString(", ")}"
+                        hostLines.add(line)
+                        tracker.record(line)
+                    }
+
+                    tracker.enter("dns_doh_$host", "$host [DoH 1.1.1.1]")
+                    val dohIps = try {
+                        queryDohARecords(host, timeout)
+                    } catch (e: Exception) {
+                        dohTimedOut = isTimeoutException(e)
+                        val label = if (dohTimedOut) "TIMED OUT after ${timeout} ms" else "FAILED"
+                        val line = "$host [DoH 1.1.1.1]: $label (${e.javaClass.simpleName}: ${e.message})"
+                        hostLines.add(line)
+                        tracker.record(line)
+                        null
+                    } finally {
+                        tracker.exit("dns_doh_$host")
+                    }
+                    if (dohIps != null) {
+                        val line = "$host [DoH 1.1.1.1]: ${if (dohIps.isEmpty()) "(empty)" else dohIps.joinToString(", ")}"
+                        hostLines.add(line)
+                        tracker.record(line)
+                    }
+
+                    val hasNonBogonSys = sysIps.isNotEmpty() && sysIps.none { isBogonOrPrivateIp(it) }
+                    val needsTlsVerify = hasNonBogonSys && (dohIps == null || (dohIps.isNotEmpty() && !hasPrefixOverlap(sysIps, dohIps)))
+                    val tlsStatus = if (needsTlsVerify) {
+                        val probe = probeTlsSni(host, timeout, connectIp = sysIps.first(), tracker = tracker)
+                        val line = "$host [TLS @ ${sysIps.first()}]: ${probe.detail}"
+                        hostLines.add(line)
+                        tracker.record(line)
+                        when (probe.outcome) {
+                            TlsOutcome.CLEAN -> DnsTlsProbeStatus.CLEAN
+                            TlsOutcome.SSL_ERROR -> DnsTlsProbeStatus.CERT_OR_MITM
+                            TlsOutcome.RESET -> DnsTlsProbeStatus.DPI_RESET
+                            TlsOutcome.TIMEOUT, TlsOutcome.OTHER_ERROR -> DnsTlsProbeStatus.TIMEOUT_OR_ERROR
+                        }
+                    } else {
+                        DnsTlsProbeStatus.NOT_CHECKED
+                    }
+
+                    val baseAssessment = assessDnsHost(sysIps, dohIps, tlsStatus)
+                    val assessment = if (sysIps.isEmpty() && dohIps == null && (sysDnsTimedOut || dohTimedOut)) {
+                        DnsHostAssessment(
+                            status = CheckStatus.WARNING,
+                            summary = "Timed out / slow network",
+                            tags = emptySet(),
+                        )
+                    } else {
+                        baseAssessment
+                    }
+                    HostDnsProbe(assessment, hostLines)
+                }
+            }.awaitAll()
+        }
+
         val details = StringBuilder()
         var worstStatus = CheckStatus.PASS
         var chosenSummary = "Valid CDN IPs (${domains.joinToString(", ")})"
         val tags = HashSet<String>()
-        val timeout = minOf(perCheckTimeoutMs.toInt(), 2_500)
 
-        for (host in domains) {
-            val sysIps = try {
-                InetAddress.getAllByName(host).mapNotNull { it.hostAddress }.distinct()
-            } catch (e: Exception) {
-                details.appendLine("$host [System DNS]: FAILED (${e.javaClass.simpleName}: ${e.message})")
-                emptyList()
+        for (hr in hostResults) {
+            for (line in hr.details) {
+                details.appendLine(line)
             }
-            if (sysIps.isNotEmpty()) {
-                details.appendLine("$host [System DNS]: ${sysIps.joinToString(", ")}")
-            }
-
-            val dohIps = try {
-                queryDohARecords(host, timeout)
-            } catch (e: Exception) {
-                details.appendLine("$host [DoH 1.1.1.1]: FAILED (${e.javaClass.simpleName}: ${e.message})")
-                null
-            }
-            if (dohIps != null) {
-                details.appendLine("$host [DoH 1.1.1.1]: ${if (dohIps.isEmpty()) "(empty)" else dohIps.joinToString(", ")}")
-            }
-
-            val hasNonBogonSys = sysIps.isNotEmpty() && sysIps.none { isBogonOrPrivateIp(it) }
-            val needsTlsVerify = hasNonBogonSys && (dohIps == null || (dohIps.isNotEmpty() && !hasPrefixOverlap(sysIps, dohIps)))
-            val tlsStatus = if (needsTlsVerify) {
-                val probe = probeTlsSni(host, timeout, connectIp = sysIps.first())
-                details.appendLine("$host [TLS @ ${sysIps.first()}]: ${probe.detail}")
-                when (probe.outcome) {
-                    TlsOutcome.CLEAN -> DnsTlsProbeStatus.CLEAN
-                    TlsOutcome.SSL_ERROR -> DnsTlsProbeStatus.CERT_OR_MITM
-                    TlsOutcome.RESET -> DnsTlsProbeStatus.DPI_RESET
-                    TlsOutcome.TIMEOUT, TlsOutcome.OTHER_ERROR -> DnsTlsProbeStatus.TIMEOUT_OR_ERROR
-                }
-            } else {
-                DnsTlsProbeStatus.NOT_CHECKED
-            }
-
-            val assessment = assessDnsHost(sysIps, dohIps, tlsStatus)
-            tags.addAll(assessment.tags)
-            if (assessment.status.ordinal > worstStatus.ordinal) {
-                worstStatus = assessment.status
-                chosenSummary = assessment.summary
-            } else if (worstStatus == CheckStatus.PASS && assessment.summary.contains("CDN")) {
-                chosenSummary = assessment.summary
+            tags.addAll(hr.assessment.tags)
+            if (hr.assessment.status.ordinal > worstStatus.ordinal) {
+                worstStatus = hr.assessment.status
+                chosenSummary = hr.assessment.summary
+            } else if (worstStatus == CheckStatus.PASS && hr.assessment.summary.contains("CDN")) {
+                chosenSummary = hr.assessment.summary
             }
         }
 
@@ -671,12 +832,25 @@ class NetworkDiagnosticEngine(
         }
     }
 
-    internal suspend fun runTlsSniCheck(domain: String): DiagnosticCheckResult = withContext(Dispatchers.IO) {
+    internal suspend fun runTlsSniCheck(
+        domain: String,
+        tracker: TimeoutTracker = TimeoutTracker(),
+    ): DiagnosticCheckResult = withContext(Dispatchers.IO) {
         val t0 = System.nanoTime()
         val hosts = if (domain == DEFAULT_DOMAIN) {
             listOf("youtube.com", "www.googlevideo.com")
         } else {
             listOf(domain)
+        }
+
+        val timeout = minOf(perCheckTimeoutMs.toInt(), 6_000)
+
+        val probeResults = coroutineScope {
+            hosts.map { host ->
+                async {
+                    host to probeTlsSni(host, timeout, tracker = tracker)
+                }
+            }.awaitAll()
         }
 
         val details = StringBuilder()
@@ -685,10 +859,8 @@ class NetworkDiagnosticEngine(
         var anyTimeout = false
         var anyError = false
         val tags = HashSet<String>()
-        val timeout = minOf(perCheckTimeoutMs.toInt(), 2_500)
 
-        for (host in hosts) {
-            val probe = probeTlsSni(host, timeout)
+        for ((host, probe) in probeResults) {
             details.appendLine("$host:443 -> ${probe.detail}")
             when (probe.outcome) {
                 TlsOutcome.CLEAN -> Unit
@@ -719,7 +891,7 @@ class NetworkDiagnosticEngine(
         val summary = when {
             anyReset -> "Connection Reset during TLS/SNI handshake (DPI)"
             anyMitm -> "TLS handshake/certificate rejected (possible MITM)"
-            anyTimeout -> "TLS/SNI handshake timed out"
+            anyTimeout -> "Timed out / slow network"
             anyError -> "TCP/TLS connection failed"
             else -> "Clean TLS 1.2/1.3 SNI handshake (${hosts.joinToString(", ")})"
         }
@@ -733,26 +905,41 @@ class NetworkDiagnosticEngine(
         )
     }
 
-    private enum class TlsOutcome { CLEAN, RESET, TIMEOUT, SSL_ERROR, OTHER_ERROR }
-    private data class TlsProbeResult(val outcome: TlsOutcome, val detail: String)
+    internal enum class TlsOutcome { CLEAN, RESET, TIMEOUT, SSL_ERROR, OTHER_ERROR }
+    internal data class TlsProbeResult(val outcome: TlsOutcome, val detail: String)
 
-    private fun probeTlsSni(host: String, timeoutMs: Int, connectIp: String? = null): TlsProbeResult {
+    internal fun probeTlsSni(
+        host: String,
+        timeoutMs: Int,
+        connectIp: String? = null,
+        port: Int = 443,
+        tracker: TimeoutTracker? = null,
+    ): TlsProbeResult {
         val rawSocket = Socket()
         var sslSocket: SSLSocket? = null
+        var step = "TCP connect"
+        val targetIp = connectIp ?: host
+        val trackerKey = "tls_${host}_$port"
         return try {
-            rawSocket.connect(InetSocketAddress(connectIp ?: host, 443), timeoutMs)
+            tracker?.enter(trackerKey, "$host:$port [$step]")
+            rawSocket.connect(InetSocketAddress(targetIp, port), timeoutMs)
             rawSocket.soTimeout = timeoutMs
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            val ssl = factory.createSocket(rawSocket, host, 443, true) as SSLSocket
+            val ssl = factory.createSocket(rawSocket, host, port, true) as SSLSocket
             sslSocket = ssl
             val params = ssl.sslParameters
             params.serverNames = listOf(SNIHostName(host))
             ssl.sslParameters = params
+            step = "TLS handshake"
+            tracker?.enter(trackerKey, "$host:$port [$step]")
             ssl.startHandshake()
             val session = ssl.session
             TlsProbeResult(TlsOutcome.CLEAN, "OK (${session.protocol}, ${session.cipherSuite})")
         } catch (e: SocketTimeoutException) {
-            TlsProbeResult(TlsOutcome.TIMEOUT, "SocketTimeoutException: ${e.message}")
+            TlsProbeResult(
+                TlsOutcome.TIMEOUT,
+                "Timed out during $step to $host:$port (${e.message ?: "${timeoutMs} ms"})",
+            )
         } catch (e: SSLException) {
             val msg = (e.message ?: "").lowercase()
             if (msg.contains("reset") || msg.contains("broken pipe") || msg.contains("eof") || msg.contains("closed")) {
@@ -770,33 +957,63 @@ class NetworkDiagnosticEngine(
         } catch (e: Exception) {
             TlsProbeResult(TlsOutcome.OTHER_ERROR, "${e.javaClass.simpleName}: ${e.message}")
         } finally {
+            tracker?.exit(trackerKey)
             try { sslSocket?.close() } catch (_: Exception) {}
             try { rawSocket.close() } catch (_: Exception) {}
         }
     }
 
-    internal suspend fun runUdpQuicCheck(domain: String): DiagnosticCheckResult = withContext(Dispatchers.IO) {
+    internal suspend fun runUdpQuicCheck(
+        domain: String,
+        tracker: TimeoutTracker = TimeoutTracker(),
+    ): DiagnosticCheckResult = withContext(Dispatchers.IO) {
         val t0 = System.nanoTime()
-        val timeout = minOf(perCheckTimeoutMs.toInt(), 2_000)
+        val timeout = minOf(perCheckTimeoutMs.toInt(), 3_500)
         val details = StringBuilder()
 
+        var udpDnsTimedOut = false
+        tracker.enter("udp_dns", "UDP 1.1.1.1:53 [DNS]")
         val udpDnsOk = try {
             probeUdpDns("1.1.1.1", 53, domain, timeout)
-            details.appendLine("UDP 1.1.1.1:53 (DNS) -> Response received")
+            val line = "UDP 1.1.1.1:53 (DNS) -> Response received"
+            details.appendLine(line)
+            tracker.record(line)
             true
         } catch (e: Exception) {
-            details.appendLine("UDP 1.1.1.1:53 (DNS) -> ${e.javaClass.simpleName}: ${e.message}")
+            udpDnsTimedOut = isTimeoutException(e)
+            val line = if (udpDnsTimedOut) {
+                "UDP 1.1.1.1:53 (DNS) -> TIMED OUT after ${timeout} ms (${e.message})"
+            } else {
+                "UDP 1.1.1.1:53 (DNS) -> ${e.javaClass.simpleName}: ${e.message}"
+            }
+            details.appendLine(line)
+            tracker.record(line)
             false
+        } finally {
+            tracker.exit("udp_dns")
         }
 
         val quicHost = if (domain == DEFAULT_DOMAIN) "youtube.com" else domain
+        var quicTimedOut = false
+        tracker.enter("udp_quic", "UDP $quicHost:443 [QUIC]")
         val quicOk = try {
             probeQuicInitial(quicHost, 443, timeout)
-            details.appendLine("UDP $quicHost:443 (QUIC) -> Response received")
+            val line = "UDP $quicHost:443 (QUIC) -> Response received"
+            details.appendLine(line)
+            tracker.record(line)
             true
         } catch (e: Exception) {
-            details.appendLine("UDP $quicHost:443 (QUIC) -> ${e.javaClass.simpleName}: ${e.message}")
+            quicTimedOut = isTimeoutException(e)
+            val line = if (quicTimedOut) {
+                "UDP $quicHost:443 (QUIC) -> TIMED OUT after ${timeout} ms (${e.message})"
+            } else {
+                "UDP $quicHost:443 (QUIC) -> ${e.javaClass.simpleName}: ${e.message}"
+            }
+            details.appendLine(line)
+            tracker.record(line)
             false
+        } finally {
+            tracker.exit("udp_quic")
         }
 
         val elapsed = (System.nanoTime() - t0) / 1_000_000
@@ -805,10 +1022,24 @@ class NetworkDiagnosticEngine(
             udpDnsOk && quicOk -> CheckStatus.PASS to "UDP/53 and QUIC (UDP/443) reachable"
             udpDnsOk && !quicOk -> {
                 tags.add(TAG_QUIC_TIMEOUT)
-                CheckStatus.WARNING to "UDP/53 open, QUIC (UDP/443) timed out"
+                val msg = if (quicTimedOut) {
+                    "UDP/53 open, QUIC (UDP/443) timed out / slow network"
+                } else {
+                    "UDP/53 open, QUIC (UDP/443) blocked"
+                }
+                CheckStatus.WARNING to msg
             }
             !udpDnsOk && quicOk -> {
-                CheckStatus.WARNING to "QUIC (UDP/443) open, UDP/53 blocked"
+                val msg = if (udpDnsTimedOut) {
+                    "QUIC (UDP/443) open, UDP/53 timed out / slow network"
+                } else {
+                    "QUIC (UDP/443) open, UDP/53 blocked"
+                }
+                CheckStatus.WARNING to msg
+            }
+            udpDnsTimedOut || quicTimedOut -> {
+                tags.add(TAG_QUIC_TIMEOUT)
+                CheckStatus.WARNING to "Timed out / slow network"
             }
             else -> {
                 tags.add(TAG_UDP_BLOCKED)

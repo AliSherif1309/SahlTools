@@ -1,5 +1,6 @@
 package com.sahl.tools
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 class NetworkDiagnosticTest {
 
@@ -465,6 +468,64 @@ class NetworkDiagnosticTest {
             pass(CheckKind.UDP_QUIC),
         )
         assertFalse(NetworkDiagnosticEngine.isRecommendedFixSatisfied(allPassReport, BypassState.RUNNING, WifiFixConfig()))
+    }
+
+    @Test
+    fun defaultTimeoutIs8000Ms() {
+        assertEquals(8_000L, NetworkDiagnosticEngine.DEFAULT_TIMEOUT_MS)
+    }
+
+    @Test
+    fun timeoutDuringCheckClassifiesAsWarningWithStalledHostAndStepDetails() = runTest {
+        val engine = NetworkDiagnosticEngine(perCheckTimeoutMs = 100L)
+        val result = engine.executeCheckWithTimeout(CheckKind.DNS_INTEGRITY) { tracker ->
+            tracker.record("youtube.com [System DNS]: 142.250.190.46")
+            tracker.enter("dns_doh_manifest", "manifest.googlevideo.com [DoH 1.1.1.1]")
+            delay(500L)
+            pass(CheckKind.DNS_INTEGRITY)
+        }
+        assertEquals(CheckStatus.WARNING, result.status)
+        assertTrue(result.summary.contains("Timed out / slow network"))
+        assertTrue(result.summary.contains("manifest.googlevideo.com"))
+        assertTrue(result.rawDetails.contains("manifest.googlevideo.com [DoH 1.1.1.1]"))
+        assertTrue(result.rawDetails.contains("youtube.com [System DNS]"))
+    }
+
+    @Test
+    fun probeTlsSniLogsHostAndStepOnTimeoutAndDetectsReset() {
+        val engine = NetworkDiagnosticEngine(perCheckTimeoutMs = 8_000L)
+
+        // 1. Stalled TLS handshake -> TIMEOUT with host:port and step in detail
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val acceptThread = thread(start = true) {
+                try {
+                    val client = server.accept()
+                    Thread.sleep(600L)
+                    client.close()
+                } catch (_: Exception) {
+                }
+            }
+            val probe = engine.probeTlsSni("127.0.0.1", timeoutMs = 150, port = server.localPort)
+            assertEquals(NetworkDiagnosticEngine.TlsOutcome.TIMEOUT, probe.outcome)
+            assertTrue(probe.detail.contains("TLS handshake"))
+            assertTrue(probe.detail.contains("127.0.0.1:${server.localPort}"))
+            acceptThread.join(1_000L)
+        }
+
+        // 2. Immediate TCP RST -> RESET (confirmed block)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val acceptThread = thread(start = true) {
+                try {
+                    val client = server.accept()
+                    client.setSoLinger(true, 0)
+                    client.close()
+                } catch (_: Exception) {
+                }
+            }
+            val probe = engine.probeTlsSni("127.0.0.1", timeoutMs = 1_000, port = server.localPort)
+            assertEquals(NetworkDiagnosticEngine.TlsOutcome.RESET, probe.outcome)
+            acceptThread.join(1_000L)
+        }
     }
 
     private fun pass(kind: CheckKind) = DiagnosticCheckResult(
