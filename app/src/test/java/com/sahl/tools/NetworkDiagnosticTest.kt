@@ -535,3 +535,61 @@ class NetworkDiagnosticTest {
         summary = "OK",
     )
 }
+
+class DnsPresetTest {
+    @Test
+    fun presetsExposeExpectedServers() {
+        assertEquals(listOf("94.140.14.14", "94.140.15.15"), DnsPreset.ADGUARD_ADBLOCK.v4)
+        assertEquals(listOf("2620:fe::fe", "2620:fe::9"), DnsPreset.QUAD9.v6)
+        assertEquals(listOf("8.8.8.8", "8.8.4.4"), DnsPreset.GOOGLE.v4)
+        assertEquals(DnsPreset.AUTO_FASTEST, WifiFixConfig().dnsPreset)
+        assertEquals(DnsPreset.AUTO_FASTEST, DnsPreset.fromId("bogus"))
+        assertEquals(DnsPreset.GOOGLE, DnsPreset.fromId(DnsPreset.GOOGLE.id))
+    }
+
+    @Test
+    fun resolveHandlesAutoAndFixed() {
+        assertEquals(DnsPreset.QUAD9, DnsPreset.resolve(DnsPreset.AUTO_FASTEST, DnsPreset.QUAD9))
+        assertEquals(DnsPreset.CLOUDFLARE, DnsPreset.resolve(DnsPreset.AUTO_FASTEST, null))
+        assertEquals(DnsPreset.CLOUDFLARE, DnsPreset.resolve(DnsPreset.AUTO_FASTEST, DnsPreset.ADGUARD_ADBLOCK))
+        assertEquals(DnsPreset.ADGUARD_ADBLOCK, DnsPreset.resolve(DnsPreset.ADGUARD_ADBLOCK, DnsPreset.GOOGLE))
+    }
+
+    @Test
+    fun dnsServersUsesPresetAndIpv6OnlyWhenAvailable() {
+        val p = DnsPreset.CLOUDFLARE
+        assertEquals(p.v4 + p.v6, NetShieldTunnelConfig.dnsServers(true, true, p))
+        assertEquals(p.v4, NetShieldTunnelConfig.dnsServers(true, false, p))
+        assertEquals(emptyList<String>(), NetShieldTunnelConfig.dnsServers(false, true, p))
+        assertEquals(DnsPreset.CLOUDFLARE.v4, NetShieldTunnelConfig.dnsServers(true, false, DnsPreset.AUTO_FASTEST))
+    }
+
+    @Test
+    fun pickFastestDnsChoosesLowestReachable() {
+        val r = NetworkDiagnosticEngine.pickFastestDns(
+            mapOf(DnsPreset.CLOUDFLARE to 40L, DnsPreset.GOOGLE to 12L, DnsPreset.QUAD9 to null),
+        )
+        assertEquals(DnsBenchmarkResult(DnsPreset.GOOGLE, 12L), r)
+    }
+
+    @Test
+    fun pickFastestDnsFallsBackToCloudflare() {
+        val r = NetworkDiagnosticEngine.pickFastestDns(mapOf(DnsPreset.GOOGLE to null, DnsPreset.QUAD9 to null))
+        assertEquals(DnsPreset.CLOUDFLARE, r.preset)
+    }
+
+    @Test
+    fun benchmarkFastestDnsUsesProbeLatencies() = kotlinx.coroutines.runBlocking {
+        val r = NetworkDiagnosticEngine().benchmarkFastestDns(probe = { ip, _ ->
+            when (ip) {
+                "9.9.9.9" -> Thread.sleep(10)
+                "8.8.8.8" -> Thread.sleep(300)
+                else -> throw java.io.IOException("unreachable")
+            }
+        })
+        assertEquals(DnsPreset.QUAD9, r.preset)
+        assertTrue(r.latencyMs in 0..250)
+        val none = NetworkDiagnosticEngine().benchmarkFastestDns(probe = { _, _ -> throw java.io.IOException("x") })
+        assertEquals(DnsPreset.CLOUDFLARE, none.preset)
+    }
+}

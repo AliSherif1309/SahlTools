@@ -40,12 +40,39 @@ enum class SplitTunnelMode(val id: String) {
     }
 }
 
+enum class DnsPreset(val id: String, val v4: List<String>, val v6: List<String>) {
+    AUTO_FASTEST("auto", emptyList(), emptyList()),
+    ADGUARD_ADBLOCK("adguard", listOf("94.140.14.14", "94.140.15.15"), listOf("2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff")),
+    CLOUDFLARE("cloudflare", listOf("1.1.1.1", "1.0.0.1"), listOf("2606:4700:4700::1111", "2606:4700:4700::1001")),
+    GOOGLE("google", listOf("8.8.8.8", "8.8.4.4"), listOf("2001:4860:4860::8888", "2001:4860:4860::8844")),
+    QUAD9("quad9", listOf("9.9.9.9", "149.112.112.112"), listOf("2620:fe::fe", "2620:fe::9")),
+    ;
+
+    companion object {
+        fun fromId(id: String?): DnsPreset = entries.firstOrNull { it.id == id } ?: AUTO_FASTEST
+
+        /**
+         * Resolves the concrete preset to apply. [AUTO_FASTEST] maps to [fastest] (fallback [CLOUDFLARE]);
+         * other presets resolve to themselves.
+         */
+        fun resolve(selected: DnsPreset, fastest: DnsPreset?): DnsPreset = when {
+            selected != AUTO_FASTEST -> selected
+            fastest != null && fastest != AUTO_FASTEST && fastest != ADGUARD_ADBLOCK -> fastest
+            else -> CLOUDFLARE
+        }
+    }
+}
+
+/** Cached outcome of the fastest-DNS probe. */
+data class DnsBenchmarkResult(val preset: DnsPreset, val latencyMs: Long)
+
 /**
  * Configuration for the Adaptive Hotel/Public Wi-Fi Fixer (`SahlWifiFixVpnService`).
  */
 data class WifiFixConfig(
     val blockQuic: Boolean = true,
     val cleanDns: Boolean = true,
+    val dnsPreset: DnsPreset = DnsPreset.AUTO_FASTEST,
     val safeMtu: Boolean = true,
     val dpiBypass: Boolean = false,
     val dpiPreset: DpiPreset = DpiPreset.STANDARD,
@@ -56,6 +83,11 @@ data class WifiFixConfig(
 object WifiFixPrefs {
     private const val K_BLOCK_QUIC = "wf_block_quic"
     private const val K_CLEAN_DNS = "wf_clean_dns"
+    private const val K_DNS_PRESET = "wf_dns_preset"
+    private const val K_AUTO_DNS_PRESET = "wf_auto_dns_preset"
+    private const val K_AUTO_DNS_MS = "wf_auto_dns_ms"
+    private const val K_AUTO_DNS_AT = "wf_auto_dns_at"
+    const val AUTO_DNS_TTL_MS = 10 * 60 * 1000L
     private const val K_SAFE_MTU = "wf_safe_mtu"
     private const val K_DPI_BYPASS = "wf_dpi_bypass"
     private const val K_DPI_PRESET = "wf_dpi_preset"
@@ -67,6 +99,7 @@ object WifiFixPrefs {
         return WifiFixConfig(
             blockQuic = p.getBoolean(K_BLOCK_QUIC, true),
             cleanDns = p.getBoolean(K_CLEAN_DNS, true),
+            dnsPreset = DnsPreset.fromId(p.getString(K_DNS_PRESET, DnsPreset.AUTO_FASTEST.id)),
             safeMtu = p.getBoolean(K_SAFE_MTU, true),
             dpiBypass = p.getBoolean(K_DPI_BYPASS, false),
             dpiPreset = DpiPreset.fromId(p.getString(K_DPI_PRESET, DpiPreset.STANDARD.id)),
@@ -75,10 +108,29 @@ object WifiFixPrefs {
         )
     }
 
+    /** Last Auto-fastest probe result, or null if none. Pass [maxAgeMs] to ignore stale entries. */
+    fun loadAutoDns(c: Context, maxAgeMs: Long = Long.MAX_VALUE, now: Long = System.currentTimeMillis()): DnsBenchmarkResult? {
+        val p = Tools.prefs(c)
+        val id = p.getString(K_AUTO_DNS_PRESET, null) ?: return null
+        if (now - p.getLong(K_AUTO_DNS_AT, 0L) > maxAgeMs) return null
+        val preset = DnsPreset.fromId(id)
+        if (preset == DnsPreset.AUTO_FASTEST) return null
+        return DnsBenchmarkResult(preset, p.getLong(K_AUTO_DNS_MS, -1L))
+    }
+
+    fun saveAutoDns(c: Context, r: DnsBenchmarkResult) {
+        Tools.prefs(c).edit()
+            .putString(K_AUTO_DNS_PRESET, r.preset.id)
+            .putLong(K_AUTO_DNS_MS, r.latencyMs)
+            .putLong(K_AUTO_DNS_AT, System.currentTimeMillis())
+            .apply()
+    }
+
     fun save(c: Context, cfg: WifiFixConfig) {
         Tools.prefs(c).edit()
             .putBoolean(K_BLOCK_QUIC, cfg.blockQuic)
             .putBoolean(K_CLEAN_DNS, cfg.cleanDns)
+            .putString(K_DNS_PRESET, cfg.dnsPreset.id)
             .putBoolean(K_SAFE_MTU, cfg.safeMtu)
             .putBoolean(K_DPI_BYPASS, cfg.dpiBypass)
             .putString(K_DPI_PRESET, cfg.dpiPreset.id)
