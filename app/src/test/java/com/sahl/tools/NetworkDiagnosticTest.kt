@@ -232,7 +232,7 @@ class NetworkDiagnosticTest {
         val res = NetworkDiagnosticEngine.assessDnsHost(
             sysIps = listOf("142.250.190.46"),
             dohIps = listOf("192.178.50.78"),
-            tlsOnSysIp = NetworkDiagnosticEngine.DnsTlsProbeStatus.CLEAN,
+            tlsOnSysIp = DnsTlsProbeStatus.CLEAN,
         )
         assertEquals(CheckStatus.PASS, res.status)
         assertTrue(res.summary.contains("CDN", ignoreCase = true))
@@ -243,7 +243,7 @@ class NetworkDiagnosticTest {
         val res = NetworkDiagnosticEngine.assessDnsHost(
             sysIps = listOf("142.250.190.46"),
             dohIps = null,
-            tlsOnSysIp = NetworkDiagnosticEngine.DnsTlsProbeStatus.CLEAN,
+            tlsOnSysIp = DnsTlsProbeStatus.CLEAN,
         )
         assertEquals(CheckStatus.PASS, res.status)
     }
@@ -253,21 +253,21 @@ class NetworkDiagnosticTest {
         val certFail = NetworkDiagnosticEngine.assessDnsHost(
             sysIps = listOf("203.0.113.10"),
             dohIps = listOf("142.250.190.46"),
-            tlsOnSysIp = NetworkDiagnosticEngine.DnsTlsProbeStatus.CERT_OR_MITM,
+            tlsOnSysIp = DnsTlsProbeStatus.CERT_OR_MITM,
         )
         assertEquals(CheckStatus.BLOCKED, certFail.status)
 
         val bogon = NetworkDiagnosticEngine.assessDnsHost(
             sysIps = listOf("127.0.0.1"),
             dohIps = listOf("142.250.190.46"),
-            tlsOnSysIp = NetworkDiagnosticEngine.DnsTlsProbeStatus.NOT_CHECKED,
+            tlsOnSysIp = DnsTlsProbeStatus.NOT_CHECKED,
         )
         assertEquals(CheckStatus.BLOCKED, bogon.status)
 
         val emptySys = NetworkDiagnosticEngine.assessDnsHost(
             sysIps = emptyList(),
             dohIps = listOf("142.250.190.46"),
-            tlsOnSysIp = NetworkDiagnosticEngine.DnsTlsProbeStatus.NOT_CHECKED,
+            tlsOnSysIp = DnsTlsProbeStatus.NOT_CHECKED,
         )
         assertEquals(CheckStatus.BLOCKED, emptySys.status)
     }

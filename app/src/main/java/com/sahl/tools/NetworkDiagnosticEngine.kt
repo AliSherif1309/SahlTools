@@ -48,6 +48,20 @@ enum class VerdictLevel {
     BLOCKED,
 }
 
+enum class DnsTlsProbeStatus {
+    NOT_CHECKED,
+    CLEAN,
+    CERT_OR_MITM,
+    DPI_RESET,
+    TIMEOUT_OR_ERROR,
+}
+
+data class DnsHostAssessment(
+    val status: CheckStatus,
+    val summary: String,
+    val tags: Set<String>,
+)
+
 data class DiagnosticCheckResult(
     val kind: CheckKind,
     val status: CheckStatus,
@@ -198,20 +212,6 @@ class NetworkDiagnosticEngine(
             val parts = ip.split('.')
             return if (parts.size == 4) "${parts[0]}.${parts[1]}" else null
         }
-
-        enum class DnsTlsProbeStatus {
-            NOT_CHECKED,
-            CLEAN,
-            CERT_OR_MITM,
-            DPI_RESET,
-            TIMEOUT_OR_ERROR,
-        }
-
-        data class DnsHostAssessment(
-            val status: CheckStatus,
-            val summary: String,
-            val tags: Set<String>,
-        )
 
         /**
          * Evaluates DNS integrity for a single host without false-positiving on CDN geo-DNS differences.
