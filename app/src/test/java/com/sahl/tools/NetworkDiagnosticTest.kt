@@ -322,6 +322,48 @@ class NetworkDiagnosticTest {
         assertFalse(dnsAndTls.blockQuic)
     }
 
+    @Test
+    fun netShieldTunnelYamlIncludesIpv4AndIpv6() {
+        val yaml = NetShieldTunnelConfig.buildTunnelYaml(mtu = 1280)
+        assertTrue(yaml.contains("mtu: 1280"))
+        assertTrue(yaml.contains("ipv4: 198.18.0.1"))
+        assertTrue(yaml.contains("ipv6: fd00:1:fd00::1"))
+        assertTrue(yaml.contains("port: 10808"))
+        assertTrue(yaml.contains("address: 127.0.0.1"))
+    }
+
+    @Test
+    fun netShieldRoutesAndDnsCoverDualStack() {
+        val routes = NetShieldTunnelConfig.defaultRoutes()
+        assertTrue(routes.contains("0.0.0.0" to 0))
+        assertTrue(routes.contains("::" to 0))
+
+        val dnsEnabled = NetShieldTunnelConfig.dnsServers(cleanDns = true)
+        assertEquals(
+            listOf("1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888"),
+            dnsEnabled,
+        )
+        assertEquals(emptyList<String>(), NetShieldTunnelConfig.dnsServers(cleanDns = false))
+    }
+
+    @Test
+    fun netShieldLanExclusionsProtectLocalSubnetsWithoutExcludingTun() {
+        val excluded = NetShieldTunnelConfig.excludedLanPrefixes()
+        assertEquals(
+            listOf(
+                "192.168.0.0" to 16,
+                "172.16.0.0" to 12,
+                "169.254.0.0" to 16,
+                "fe80::" to 10,
+            ),
+            excluded,
+        )
+        val excludedAddrs = excluded.map { it.first }.toSet()
+        assertFalse(excludedAddrs.contains(NetShieldTunnelConfig.TUN_IPV4))
+        assertFalse(excludedAddrs.contains(NetShieldTunnelConfig.TUN_IPV6))
+        assertFalse(excludedAddrs.any { it.startsWith("10.") })
+    }
+
     private fun pass(kind: CheckKind) = DiagnosticCheckResult(
         kind = kind,
         status = CheckStatus.PASS,

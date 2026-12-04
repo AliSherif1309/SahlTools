@@ -341,7 +341,8 @@ udp_recv_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
         return;
     }
 
-    if (atomic_load (&sahl_block_quic) && port == 443) {
+    if (atomic_load (&sahl_block_quic) &&
+        (port == 443 || (pcb && pcb->local_port == 443))) {
         udp_recv (pcb, udp_drop_handler, NULL);
         return;
     }

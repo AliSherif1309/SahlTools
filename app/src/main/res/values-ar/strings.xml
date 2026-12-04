@@ -654,10 +654,10 @@
     <string name="map_change_match">تغيير النتيجة</string>
     <string name="map_choose_match">اختر الموقع المطابق</string>
     <string name="map_use_name_only">البحث بالاسم فقط</string>
-    <string name="net_diag_t">فاحص الشبكة والواي فاي</string>
-    <string name="net_diag_d">يفحص شبكات الفنادق والواي فاي العام للكشف عن صفحات الدخول، وحجب DNS، وحجب TLS/SNI DPI، ومنع UDP/QUIC.</string>
+    <string name="net_diag_t">فاحص الشبكة</string>
+    <string name="net_diag_d">يفحص شبكات الواي فاي و4G/5G للكشف عن صفحات الدخول، وحجب DNS، وحجب TLS/SNI DPI، ومنع UDP/QUIC.</string>
     <string name="net_diag_target_label">النطاق المستهدف (اختياري، الافتراضي youtube.com)</string>
-    <string name="net_diag_run">تشغيل فحص الواي فاي</string>
+    <string name="net_diag_run">تشغيل فحص الشبكة</string>
     <string name="net_diag_running">جارٍ الفحص…</string>
     <string name="net_diag_copy">نسخ التقرير</string>
     <string name="net_diag_step_fmt">جارٍ فحص: %1$s…</string>
@@ -673,9 +673,9 @@
     <string name="net_diag_chk_dns">سلامة DNS (النظام مقابل DoH)</string>
     <string name="net_diag_chk_tls">فحص TLS / SNI DPI</string>
     <string name="net_diag_chk_udp">اتصال UDP / QUIC</string>
-    <string name="wf_shield_title">درع الواي فاي</string>
-    <string name="wf_notif_title">درع الواي فاي من سهل نشط</string>
-    <string name="wf_notif_text">إصلاحات شبكة الواي فاي المحلية تعمل على الجهاز</string>
+    <string name="wf_shield_title">درع الشبكة</string>
+    <string name="wf_notif_title">درع الشبكة من سهل نشط</string>
+    <string name="wf_notif_text">إصلاحات شبكة الواي فاي و4G/5G تعمل محلياً على الجهاز</string>
     <string name="wf_apply_fix">تطبيق الإصلاح المقترح</string>
     <string name="wf_fix_quic">منع QUIC (إجبار TCP / إيقاف UDP 443)</string>
     <string name="wf_fix_dns">DNS نظيف (1.1.1.1 / 8.8.8.8)</string>

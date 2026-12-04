@@ -655,9 +655,9 @@ Password: %2$s</string>
     <string name="map_choose_match">Choose matching place</string>
     <string name="map_use_name_only">Use name only</string>
     <string name="net_diag_t">Network Diagnostic</string>
-    <string name="net_diag_d">Checks hotel/public Wi-Fi for captive portals, DNS tampering, TLS/SNI DPI blocking, and UDP/QUIC filtering.</string>
+    <string name="net_diag_d">Checks Wi-Fi &amp; 4G/5G networks for captive portals, DNS tampering, TLS/SNI DPI blocking, and UDP/QUIC filtering.</string>
     <string name="net_diag_target_label">Target domain (optional, defaults to youtube.com)</string>
-    <string name="net_diag_run">Run Wi-Fi Check</string>
+    <string name="net_diag_run">Run Network Check</string>
     <string name="net_diag_running">Checking…</string>
     <string name="net_diag_copy">Copy Report</string>
     <string name="net_diag_step_fmt">Running: %1$s…</string>
@@ -673,9 +673,9 @@ Password: %2$s</string>
     <string name="net_diag_chk_dns">DNS Integrity (System vs DoH)</string>
     <string name="net_diag_chk_tls">TLS / SNI DPI</string>
     <string name="net_diag_chk_udp">UDP / QUIC Reachability</string>
-    <string name="wf_shield_title">Wi-Fi Shield</string>
-    <string name="wf_notif_title">Sahl Wi-Fi Shield is active</string>
-    <string name="wf_notif_text">Local hotel/public Wi-Fi fixes are running on-device</string>
+    <string name="wf_shield_title">Net Shield</string>
+    <string name="wf_notif_title">Sahl Net Shield is active</string>
+    <string name="wf_notif_text">Local Wi-Fi &amp; 4G/5G network fixes are running on-device</string>
     <string name="wf_apply_fix">Apply Recommended Fix</string>
     <string name="wf_fix_quic">Block QUIC (Force TCP / Kill UDP 443)</string>
     <string name="wf_fix_dns">Clean DNS (1.1.1.1 / 8.8.8.8)</string>
