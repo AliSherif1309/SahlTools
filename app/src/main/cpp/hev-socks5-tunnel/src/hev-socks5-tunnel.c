@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <assert.h>
 #include <signal.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdatomic.h>
 #include <hev-sys.h>
@@ -58,9 +59,14 @@ enum
 static int run;
 static atomic_int tsync;
 static atomic_int sahl_block_quic;
+static _Atomic uint64_t sahl_quic_blocked_count = 0;
 
 void sahl_set_block_quic (int enabled) {
     atomic_store (&sahl_block_quic, enabled ? 1 : 0);
+}
+
+uint64_t sahl_get_quic_blocked_count (void) {
+    return atomic_load_explicit (&sahl_quic_blocked_count, memory_order_relaxed);
 }
 
 static int tun_fd = -1;
@@ -343,6 +349,7 @@ udp_recv_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
 
     if (atomic_load (&sahl_block_quic) &&
         (port == 443 || (pcb && pcb->local_port == 443))) {
+        atomic_fetch_add_explicit (&sahl_quic_blocked_count, 1, memory_order_relaxed);
         udp_recv (pcb, udp_drop_handler, NULL);
         return;
     }
@@ -817,6 +824,8 @@ hev_socks5_tunnel_init (int tun_fd)
     int res;
 
     LOG_D ("socks5 tunnel init");
+
+    atomic_store_explicit (&sahl_quic_blocked_count, 0, memory_order_relaxed);
 
     res = tunnel_init (tun_fd);
     if (res < 0)

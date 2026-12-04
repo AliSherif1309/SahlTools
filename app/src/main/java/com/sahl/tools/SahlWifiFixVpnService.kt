@@ -36,6 +36,7 @@ object SahlWifiFixNative {
     external fun nativeStopProxy()
     external fun nativeStartTunnel(configYaml: String, tunFd: Int, blockQuic: Boolean): Int
     external fun nativeStopTunnel()
+    external fun nativeGetQuicBlockedCount(): Long
 }
 
 /**
@@ -51,6 +52,106 @@ object NetShieldTunnelConfig {
 
     val DNS_SERVERS_V4 = listOf("1.1.1.1", "8.8.8.8")
     val DNS_SERVERS_V6 = listOf("2606:4700:4700::1111", "2001:4860:4860::8888")
+
+    val PUSH_SAFE_PACKAGES = listOf(
+        "com.google.android.gms",
+        "com.whatsapp",
+        "org.thoughtcrime.securesms",
+        "com.microsoft.teams",
+        "com.microsoft.office.outlook",
+        "com.google.android.gm",
+        "eu.faircode.email",
+    )
+
+    fun shortDnsName(preset: DnsPreset): String = when (preset) {
+        DnsPreset.ADGUARD_ADBLOCK -> "AdGuard"
+        DnsPreset.CLOUDFLARE -> "Cloudflare"
+        DnsPreset.GOOGLE -> "Google"
+        DnsPreset.QUAD9 -> "Quad9"
+        DnsPreset.AUTO_FASTEST -> "Auto"
+    }
+
+    fun buildStatusSummary(
+        transportLabel: String,
+        cfg: WifiFixConfig,
+        resolvedDns: DnsPreset?,
+    ): String {
+        val parts = ArrayList<String>(4)
+        parts.add(transportLabel.ifBlank { "Network" })
+        if (cfg.cleanDns) {
+            parts.add(shortDnsName(resolvedDns ?: DnsPreset.resolve(cfg.dnsPreset, null)))
+        } else {
+            parts.add("System DNS")
+        }
+        if (cfg.blockQuic) parts.add("Block QUIC")
+        if (cfg.dpiBypass) parts.add("DPI Bypass")
+        return parts.joinToString(" · ")
+    }
+
+    /**
+     * Parses a raw DNS UDP response and returns true if it indicates ad-blocking
+     * (NXDOMAIN, empty answer with NOERROR, or an A/AAAA answer of 0.0.0.0 / ::).
+     */
+    fun isAdBlockDnsResponse(packet: ByteArray, length: Int = packet.size): Boolean {
+        if (length < 12) return false
+        val flags = ((packet[2].toInt() and 0xFF) shl 8) or (packet[3].toInt() and 0xFF)
+        val rcode = flags and 0x0F
+        if (rcode == 3) return true // NXDOMAIN
+        if (rcode != 0) return false
+        val qdCount = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)
+        val anCount = ((packet[6].toInt() and 0xFF) shl 8) or (packet[7].toInt() and 0xFF)
+        if (anCount == 0) return true
+
+        var offset = 12
+        fun skipName(): Boolean {
+            var jumps = 0
+            while (offset < length) {
+                val b = packet[offset].toInt() and 0xFF
+                if (b == 0) {
+                    offset++
+                    return true
+                }
+                if ((b and 0xC0) == 0xC0) {
+                    if (offset + 1 >= length) return false
+                    offset += 2
+                    return true
+                }
+                offset += 1 + b
+                if (++jumps > 64) return false
+            }
+            return false
+        }
+
+        for (i in 0 until qdCount) {
+            if (!skipName() || offset + 4 > length) return false
+            offset += 4
+        }
+        for (i in 0 until anCount) {
+            if (!skipName() || offset + 10 > length) return false
+            val type = ((packet[offset].toInt() and 0xFF) shl 8) or (packet[offset + 1].toInt() and 0xFF)
+            val rdLength = ((packet[offset + 8].toInt() and 0xFF) shl 8) or (packet[offset + 9].toInt() and 0xFF)
+            offset += 10
+            if (offset + rdLength > length) return false
+            if (type == 1 && rdLength == 4) {
+                if (packet[offset].toInt() == 0 && packet[offset + 1].toInt() == 0 &&
+                    packet[offset + 2].toInt() == 0 && packet[offset + 3].toInt() == 0
+                ) {
+                    return true
+                }
+            } else if (type == 28 && rdLength == 16) {
+                var allZero = true
+                for (k in 0 until 16) {
+                    if (packet[offset + k].toInt() != 0) {
+                        allZero = false
+                        break
+                    }
+                }
+                if (allZero) return true
+            }
+            offset += rdLength
+        }
+        return false
+    }
 
     fun isGlobalRoutableIpv6(addr: Inet6Address): Boolean {
         if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
@@ -136,6 +237,7 @@ class SahlWifiFixVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "com.sahl.tools.WIFI_FIX_START"
+        const val ACTION_RELOAD = "com.sahl.tools.WIFI_FIX_RELOAD"
         const val ACTION_STOP = "com.sahl.tools.WIFI_FIX_STOP"
         private const val NOTIF_ID = 42
         private const val HANDOVER_DEBOUNCE_MS = 500L
@@ -169,15 +271,15 @@ class SahlWifiFixVpnService : VpnService() {
         }
 
         startForegroundNotification()
-        startTunnel()
+        if (intent?.action == ACTION_RELOAD && tunInterface != null && !stopping.get()) {
+            controlExecutor.execute { reloadTunnelForHandover() }
+        } else {
+            startTunnel()
+        }
         return START_STICKY
     }
 
-    private fun startForegroundNotification() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel("tools", getString(R.string.channel), NotificationManager.IMPORTANCE_LOW)
-        )
+    private fun buildNotification(text: String): Notification {
         val stopPending = PendingIntent.getService(
             this,
             NOTIF_ID,
@@ -190,21 +292,53 @@ class SahlWifiFixVpnService : VpnService() {
             Intent(this, NetworkDiagnosticActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notif = Notification.Builder(this, "tools")
+        return Notification.Builder(this, "tools")
             .setSmallIcon(R.drawable.ic_wifi)
             .setColor(SahlNotif.EMERALD)
             .setContentTitle(getString(R.string.wf_notif_title))
-            .setContentText(getString(R.string.wf_notif_text))
+            .setContentText(text)
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stopPending).build())
             .build()
+    }
+
+    private fun startForegroundNotification() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel("tools", getString(R.string.channel), NotificationManager.IMPORTANCE_LOW)
+        )
+        val cfg = WifiFixPrefs.load(this)
+        val initialText = NetShieldTunnelConfig.buildStatusSummary(
+            transportLabel = transportLabel(currentNetworkState?.transportType ?: 0),
+            cfg = cfg,
+            resolvedDns = if (cfg.cleanDns) effectiveDnsPreset(cfg) else null,
+        )
+        val notif = buildNotification(initialText)
 
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notif)
         }
+    }
+
+    private fun updateNotificationAndTelemetry(cfg: WifiFixConfig, transportMask: Int, hasIpv6: Boolean) {
+        val resolvedDns = if (cfg.cleanDns) effectiveDnsPreset(cfg) else null
+        val tLabel = transportLabel(transportMask)
+        WifiFixRuntimeState.updateTelemetry(tLabel, hasIpv6, resolvedDns)
+        val summary = NetShieldTunnelConfig.buildStatusSummary(tLabel, cfg, resolvedDns)
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification(summary))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun transportLabel(mask: Int): String = when {
+        (mask and TRANSPORT_WIFI_BIT) != 0 -> "Wi-Fi"
+        (mask and TRANSPORT_CELL_BIT) != 0 -> "4G/5G"
+        (mask and TRANSPORT_ETH_BIT) != 0 -> "Ethernet"
+        else -> "Network"
     }
 
     /** Concrete DNS preset for [cfg]; Auto uses the cached probe result (refreshed in [resolveAutoDns]). */
@@ -272,6 +406,14 @@ class SahlWifiFixVpnService : VpnService() {
             try {
                 builder.addDisallowedApplication(packageName)
             } catch (_: Exception) {
+            }
+            if (cfg.excludePushApps) {
+                for (pkg in NetShieldTunnelConfig.PUSH_SAFE_PACKAGES) {
+                    try {
+                        builder.addDisallowedApplication(pkg)
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
 
@@ -351,6 +493,7 @@ class SahlWifiFixVpnService : VpnService() {
         registerNetworkCallback()
         startNativeProxyAndTunnel(cfg, mtu, tun, enableIpv6)
 
+        updateNotificationAndTelemetry(cfg, currentNetworkState?.transportType ?: 0, enableIpv6)
         WifiFixRuntimeState.update(BypassState.RUNNING, startedAtMs = System.currentTimeMillis(), error = null)
         refreshTile()
     }
@@ -415,6 +558,7 @@ class SahlWifiFixVpnService : VpnService() {
         val oldTun = tunInterface ?: return
         val cfg = WifiFixPrefs.load(this)
         val mtu = if (cfg.safeMtu) 1280 else 1500
+        resolveAutoDns(cfg)
         val targetIpv6 = currentNetworkState?.hasGlobalIpv6 ?: activeTunHasIpv6
 
         tunnelGeneration.incrementAndGet()
@@ -427,6 +571,7 @@ class SahlWifiFixVpnService : VpnService() {
             null
         }
 
+        val finalIpv6: Boolean
         if (newTun != null) {
             tunInterface = newTun
             if (oldTun !== newTun) {
@@ -436,6 +581,7 @@ class SahlWifiFixVpnService : VpnService() {
                 }
             }
             activeTunHasIpv6 = targetIpv6
+            finalIpv6 = targetIpv6
             currentUnderlyingNetwork?.let { net ->
                 try {
                     setUnderlyingNetworks(arrayOf(net))
@@ -444,8 +590,10 @@ class SahlWifiFixVpnService : VpnService() {
             }
             startNativeProxyAndTunnel(cfg, mtu, newTun, targetIpv6)
         } else {
+            finalIpv6 = activeTunHasIpv6
             startNativeProxyAndTunnel(cfg, mtu, oldTun, activeTunHasIpv6)
         }
+        updateNotificationAndTelemetry(cfg, currentNetworkState?.transportType ?: 0, finalIpv6)
     }
 
     private fun registerNetworkCallback() {
@@ -541,6 +689,8 @@ class SahlWifiFixVpnService : VpnService() {
 
         if (transportChanged || ipv6Flipped) {
             scheduleHandoverReload()
+        } else if (prevState == null || prevState.transportType != newTransport) {
+            updateNotificationAndTelemetry(WifiFixPrefs.load(this), newTransport, activeTunHasIpv6)
         }
     }
 

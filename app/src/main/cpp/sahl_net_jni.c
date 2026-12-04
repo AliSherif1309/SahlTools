@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -11,6 +12,7 @@
 extern int ciadpi_entry_main(int argc, char **argv);
 extern int server_fd;
 extern void sahl_set_block_quic(int enabled);
+extern uint64_t sahl_get_quic_blocked_count(void);
 
 static atomic_int g_proxy_running = 0;
 static atomic_int g_tunnel_running = 0;
@@ -114,4 +116,14 @@ Java_com_sahl_tools_SahlWifiFixNative_nativeStopTunnel(
     if (atomic_load(&g_tunnel_running)) {
         hev_socks5_tunnel_quit();
     }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_sahl_tools_SahlWifiFixNative_nativeGetQuicBlockedCount(
+    JNIEnv *env,
+    jobject thiz
+) {
+    (void)env;
+    (void)thiz;
+    return (jlong)sahl_get_quic_blocked_count();
 }

@@ -726,4 +726,20 @@ Password: %2$s</string>
     <string name="wf_mitigated_title">Mitigated by Net Shield</string>
     <string name="wf_mitigated_advice">Raw network check found "%1$s", which Net Shield is currently handling.</string>
     <string name="wf_fix_active">Fix Active</string>
+    <string name="wf_preset_hotel">Hotel / Travel</string>
+    <string name="wf_preset_adblock">Ad-Block (Daily)</string>
+    <string name="wf_preset_unblock">Unblock (DPI)</string>
+    <string name="wf_exclude_push">Exclude Push Apps (Push-Safe)</string>
+    <string name="wf_telemetry_fmt">%1$s · %2$s · %3$s · QUIC blocked: %4$d</string>
+    <string name="wf_telemetry_quic_open">%1$s · %2$s · %3$s · QUIC: Open</string>
+    <string name="wf_verify_btn">Verify Shield</string>
+    <string name="wf_verify_running">Verifying…</string>
+    <string name="wf_verify_proxy_ok">Proxy Tunnel: OK (%1$d ms)</string>
+    <string name="wf_verify_proxy_fail">Proxy Tunnel: Failed</string>
+    <string name="wf_verify_dns_ok">DNS: %1$s OK</string>
+    <string name="wf_verify_dns_adblock">DNS: Ad-Block Active</string>
+    <string name="wf_verify_dns_fail">DNS: Failed</string>
+    <string name="wf_verify_dns_system">DNS: System</string>
+    <string name="wf_verify_quic_on">QUIC Block: Active (%1$d)</string>
+    <string name="wf_verify_quic_off">QUIC Block: Off (%1$d)</string>
 </resources>

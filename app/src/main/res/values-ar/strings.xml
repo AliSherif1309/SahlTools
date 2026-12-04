@@ -695,4 +695,20 @@
     <string name="wf_state_active_short">نشط</string>
     <string name="wf_state_error">خطأ: %1$s</string>
     <string name="wf_vpn_denied">لم يتم منح إذن الشبكة الافتراضية (VPN)</string>
+    <string name="wf_preset_hotel">الفندق / السفر</string>
+    <string name="wf_preset_adblock">حظر الإعلانات (يومي)</string>
+    <string name="wf_preset_unblock">فك الحجب (DPI)</string>
+    <string name="wf_exclude_push">استثناء تطبيقات الإشعارات (Push-Safe)</string>
+    <string name="wf_telemetry_fmt">%1$s · %2$s · %3$s · QUIC محظور: %4$d</string>
+    <string name="wf_telemetry_quic_open">%1$s · %2$s · %3$s · QUIC: مفتوح</string>
+    <string name="wf_verify_btn">فحص الدرع</string>
+    <string name="wf_verify_running">جارٍ الفحص…</string>
+    <string name="wf_verify_proxy_ok">نفق البروكسي: يعمل (%1$d مللي ثانية)</string>
+    <string name="wf_verify_proxy_fail">نفق البروكسي: فشل</string>
+    <string name="wf_verify_dns_ok">DNS: %1$s يعمل</string>
+    <string name="wf_verify_dns_adblock">DNS: حظر الإعلانات نشط</string>
+    <string name="wf_verify_dns_fail">DNS: فشل</string>
+    <string name="wf_verify_dns_system">DNS: النظام</string>
+    <string name="wf_verify_quic_on">منع QUIC: نشط (%1$d)</string>
+    <string name="wf_verify_quic_off">منع QUIC: متوقف (%1$d)</string>
 </resources>
