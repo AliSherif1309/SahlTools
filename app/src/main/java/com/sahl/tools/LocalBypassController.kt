@@ -63,6 +63,34 @@ enum class DnsPreset(val id: String, val v4: List<String>, val v6: List<String>)
     }
 }
 
+enum class NetShieldPreset(
+    val blockQuic: Boolean,
+    val safeMtu: Boolean,
+    val cleanDns: Boolean,
+    val dnsPreset: DnsPreset,
+    val dpiBypass: Boolean,
+) {
+    HOTEL_TRAVEL(blockQuic = true, safeMtu = true, cleanDns = true, dnsPreset = DnsPreset.AUTO_FASTEST, dpiBypass = false),
+    ADBLOCK_DAILY(blockQuic = false, safeMtu = false, cleanDns = true, dnsPreset = DnsPreset.ADGUARD_ADBLOCK, dpiBypass = false),
+    UNBLOCK_DPI(blockQuic = true, safeMtu = true, cleanDns = true, dnsPreset = DnsPreset.AUTO_FASTEST, dpiBypass = true),
+    ;
+
+    fun applyTo(cfg: WifiFixConfig): WifiFixConfig = cfg.copy(
+        blockQuic = blockQuic,
+        safeMtu = safeMtu,
+        cleanDns = cleanDns,
+        dnsPreset = dnsPreset,
+        dpiBypass = dpiBypass,
+    )
+
+    fun matches(cfg: WifiFixConfig): Boolean =
+        cfg.blockQuic == blockQuic &&
+            cfg.safeMtu == safeMtu &&
+            cfg.cleanDns == cleanDns &&
+            cfg.dnsPreset == dnsPreset &&
+            cfg.dpiBypass == dpiBypass
+}
+
 /** Cached outcome of the fastest-DNS probe. */
 data class DnsBenchmarkResult(val preset: DnsPreset, val latencyMs: Long)
 
@@ -78,6 +106,7 @@ data class WifiFixConfig(
     val dpiPreset: DpiPreset = DpiPreset.STANDARD,
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.ALL_APPS,
     val selectedPackages: Set<String> = emptySet(),
+    val excludePushApps: Boolean = true,
 )
 
 object WifiFixPrefs {
@@ -93,6 +122,7 @@ object WifiFixPrefs {
     private const val K_DPI_PRESET = "wf_dpi_preset"
     private const val K_SPLIT_MODE = "wf_split_mode"
     private const val K_SELECTED_PKGS = "wf_selected_pkgs"
+    private const val K_EXCLUDE_PUSH_APPS = "wf_exclude_push_apps"
 
     fun load(c: Context): WifiFixConfig {
         val p = Tools.prefs(c)
@@ -105,6 +135,7 @@ object WifiFixPrefs {
             dpiPreset = DpiPreset.fromId(p.getString(K_DPI_PRESET, DpiPreset.STANDARD.id)),
             splitTunnelMode = SplitTunnelMode.fromId(p.getString(K_SPLIT_MODE, SplitTunnelMode.ALL_APPS.id)),
             selectedPackages = p.getStringSet(K_SELECTED_PKGS, emptySet())?.toSet() ?: emptySet(),
+            excludePushApps = p.getBoolean(K_EXCLUDE_PUSH_APPS, true),
         )
     }
 
@@ -136,9 +167,16 @@ object WifiFixPrefs {
             .putString(K_DPI_PRESET, cfg.dpiPreset.id)
             .putString(K_SPLIT_MODE, cfg.splitTunnelMode.id)
             .putStringSet(K_SELECTED_PKGS, cfg.selectedPackages)
+            .putBoolean(K_EXCLUDE_PUSH_APPS, cfg.excludePushApps)
             .apply()
     }
 }
+
+data class NetShieldTelemetrySnapshot(
+    val transportLabel: String = "Network",
+    val hasIpv6: Boolean = false,
+    val activeDns: DnsPreset? = null,
+)
 
 object WifiFixRuntimeState {
     private val _status = MutableStateFlow(BypassState.IDLE)
@@ -150,10 +188,21 @@ object WifiFixRuntimeState {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _telemetry = MutableStateFlow(NetShieldTelemetrySnapshot())
+    val telemetry: StateFlow<NetShieldTelemetrySnapshot> = _telemetry.asStateFlow()
+
     fun update(state: BypassState, startedAtMs: Long? = _startedAtMs.value, error: String? = null) {
         _status.value = state
         _startedAtMs.value = if (state == BypassState.IDLE || state == BypassState.ERROR) null else startedAtMs
         _lastError.value = error
+    }
+
+    fun updateTelemetry(transportLabel: String, hasIpv6: Boolean, activeDns: DnsPreset?) {
+        _telemetry.value = NetShieldTelemetrySnapshot(
+            transportLabel = transportLabel,
+            hasIpv6 = hasIpv6,
+            activeDns = activeDns,
+        )
     }
 }
 
@@ -162,7 +211,11 @@ interface LocalBypassController {
 
     suspend fun start(): Result<Unit>
 
+    suspend fun reload(): Result<Unit>
+
     suspend fun stop(): Result<Unit>
+
+    fun getQuicBlockedCount(): Long
 }
 
 /**
@@ -188,6 +241,22 @@ class LocalBypassControllerImpl(private val context: Context) : LocalBypassContr
         }
     }
 
+    override suspend fun reload(): Result<Unit> {
+        val app = context.applicationContext
+        if (VpnService.prepare(app) != null) {
+            return Result.failure(SecurityException("VPN permission not yet granted"))
+        }
+        return try {
+            val intent = Intent(app, SahlWifiFixVpnService::class.java)
+                .setAction(SahlWifiFixVpnService.ACTION_RELOAD)
+            app.startForegroundService(intent)
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            WifiFixRuntimeState.update(BypassState.ERROR, startedAtMs = null, error = t.message)
+            Result.failure(t)
+        }
+    }
+
     override suspend fun stop(): Result<Unit> {
         val app = context.applicationContext
         return try {
@@ -201,6 +270,12 @@ class LocalBypassControllerImpl(private val context: Context) : LocalBypassContr
             Result.failure(t)
         }
     }
+
+    override fun getQuicBlockedCount(): Long = try {
+        SahlWifiFixNative.nativeGetQuicBlockedCount().coerceAtLeast(0L)
+    } catch (_: Throwable) {
+        0L
+    }
 }
 
 class StubLocalBypassController : LocalBypassController {
@@ -210,8 +285,13 @@ class StubLocalBypassController : LocalBypassController {
     override suspend fun start(): Result<Unit> =
         Result.failure(UnsupportedOperationException("Stub controller"))
 
+    override suspend fun reload(): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Stub controller"))
+
     override suspend fun stop(): Result<Unit> {
         _status.value = BypassState.IDLE
         return Result.success(Unit)
     }
+
+    override fun getQuicBlockedCount(): Long = 0L
 }

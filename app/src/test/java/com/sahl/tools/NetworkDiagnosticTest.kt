@@ -593,3 +593,112 @@ class DnsPresetTest {
         assertEquals(DnsPreset.CLOUDFLARE, none.preset)
     }
 }
+
+class NetShieldUpgradeTest {
+    @Test
+    fun oneTapPresetsApplyAndMatchWhilePreservingAppFilterAndPushSafe() {
+        val base = WifiFixConfig(
+            dpiPreset = DpiPreset.AGGRESSIVE,
+            splitTunnelMode = SplitTunnelMode.SELECTED_APPS,
+            selectedPackages = setOf("com.example.app"),
+            excludePushApps = false,
+        )
+
+        val hotel = NetShieldPreset.HOTEL_TRAVEL.applyTo(base)
+        assertTrue(hotel.blockQuic)
+        assertTrue(hotel.safeMtu)
+        assertTrue(hotel.cleanDns)
+        assertEquals(DnsPreset.AUTO_FASTEST, hotel.dnsPreset)
+        assertFalse(hotel.dpiBypass)
+        assertTrue(NetShieldPreset.HOTEL_TRAVEL.matches(hotel))
+        assertEquals(DpiPreset.AGGRESSIVE, hotel.dpiPreset)
+        assertEquals(SplitTunnelMode.SELECTED_APPS, hotel.splitTunnelMode)
+        assertEquals(setOf("com.example.app"), hotel.selectedPackages)
+        assertFalse(hotel.excludePushApps)
+
+        val adblock = NetShieldPreset.ADBLOCK_DAILY.applyTo(base)
+        assertFalse(adblock.blockQuic)
+        assertFalse(adblock.safeMtu)
+        assertTrue(adblock.cleanDns)
+        assertEquals(DnsPreset.ADGUARD_ADBLOCK, adblock.dnsPreset)
+        assertFalse(adblock.dpiBypass)
+        assertTrue(NetShieldPreset.ADBLOCK_DAILY.matches(adblock))
+
+        val unblock = NetShieldPreset.UNBLOCK_DPI.applyTo(base)
+        assertTrue(unblock.blockQuic)
+        assertTrue(unblock.safeMtu)
+        assertTrue(unblock.cleanDns)
+        assertEquals(DnsPreset.AUTO_FASTEST, unblock.dnsPreset)
+        assertTrue(unblock.dpiBypass)
+        assertTrue(NetShieldPreset.UNBLOCK_DPI.matches(unblock))
+
+        // Manual override unmatches the preset
+        assertFalse(NetShieldPreset.UNBLOCK_DPI.matches(unblock.copy(blockQuic = false)))
+    }
+
+    @Test
+    fun statusSummaryFormatsOneLineNotificationText() {
+        val cfg = NetShieldPreset.ADBLOCK_DAILY.applyTo(WifiFixConfig()).copy(blockQuic = true)
+        assertEquals(
+            "Wi-Fi · AdGuard · Block QUIC",
+            NetShieldTunnelConfig.buildStatusSummary("Wi-Fi", cfg, DnsPreset.ADGUARD_ADBLOCK),
+        )
+        val dpiCfg = NetShieldPreset.UNBLOCK_DPI.applyTo(WifiFixConfig())
+        assertEquals(
+            "4G/5G · Cloudflare · Block QUIC · DPI Bypass",
+            NetShieldTunnelConfig.buildStatusSummary("4G/5G", dpiCfg, DnsPreset.CLOUDFLARE),
+        )
+    }
+
+    @Test
+    fun pushSafeDefaultsAndPackageList() {
+        assertTrue(WifiFixConfig().excludePushApps)
+        assertEquals(
+            listOf(
+                "com.google.android.gms",
+                "com.whatsapp",
+                "org.thoughtcrime.securesms",
+                "com.microsoft.teams",
+                "com.microsoft.office.outlook",
+                "com.google.android.gm",
+                "eu.faircode.email",
+            ),
+            NetShieldTunnelConfig.PUSH_SAFE_PACKAGES,
+        )
+    }
+
+    @Test
+    fun stubControllerExposesQuicBlockedCountAndReload() = runTest {
+        val stub = StubLocalBypassController()
+        assertEquals(0L, stub.getQuicBlockedCount())
+        assertTrue(stub.reload().isFailure)
+    }
+
+    @Test
+    fun isAdBlockDnsResponseDetectsNxdomainZeroIpAndAllowsPublicIp() {
+        // NXDOMAIN (rcode = 3)
+        val nxdomain = byteArrayOf(
+            0x12, 0x34, 0x81.toByte(), 0x83.toByte(),
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        assertTrue(NetShieldTunnelConfig.isAdBlockDnsResponse(nxdomain))
+
+        // Helper to build minimal 1-question, 1-A-record response
+        fun aRecordResponse(ipBytes: ByteArray): ByteArray = byteArrayOf(
+            0x12, 0x34, 0x81.toByte(), 0x80.toByte(),
+            0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            // Question: a.b
+            0x01, 'a'.code.toByte(), 0x01, 'b'.code.toByte(), 0x00,
+            0x00, 0x01, 0x00, 0x01,
+            // Answer: pointer 0xC00C, TYPE A, CLASS IN, TTL 60, RDLEN 4
+            0xC0.toByte(), 0x0C,
+            0x00, 0x01, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x3C,
+            0x00, 0x04,
+            ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3],
+        )
+
+        assertTrue(NetShieldTunnelConfig.isAdBlockDnsResponse(aRecordResponse(byteArrayOf(0, 0, 0, 0))))
+        assertFalse(NetShieldTunnelConfig.isAdBlockDnsResponse(aRecordResponse(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))))
+    }
+}

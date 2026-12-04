@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -22,11 +23,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+import java.nio.ByteBuffer
+import java.security.SecureRandom
 import java.util.Locale
+import javax.net.ssl.HttpsURLConnection
 
 /**
  * UI screen for Network Diagnostic (Wi-Fi Tester) + Adaptive Local Wi-Fi Shield (Phase 2).
@@ -36,6 +49,7 @@ class NetworkDiagnosticActivity : Activity() {
     companion object {
         const val EXTRA_AUTO_START_VPN = "auto_start_vpn"
         private const val REQ_VPN_CONSENT = 4201
+        private const val LIVE_APPLY_DEBOUNCE_MS = 350L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -43,6 +57,9 @@ class NetworkDiagnosticActivity : Activity() {
     private lateinit var bypassController: LocalBypassController
     private var runJob: Job? = null
     private var timerJob: Job? = null
+    private var liveApplyJob: Job? = null
+    private var verifyJob: Job? = null
+    private var isForeground = false
 
     private lateinit var verdictBanner: LinearLayout
     private lateinit var verdictTitle: TextView
@@ -52,7 +69,9 @@ class NetworkDiagnosticActivity : Activity() {
 
     // Wi-Fi Shield Card views
     private lateinit var shieldStatusLabel: TextView
+    private lateinit var telemetryLabel: TextView
     private lateinit var shieldMasterSwitch: Switch
+    private val presetChips = LinkedHashMap<NetShieldPreset, TextView>()
     private lateinit var swBlockQuic: Switch
     private lateinit var swCleanDns: Switch
     private lateinit var swSafeMtu: Switch
@@ -61,6 +80,10 @@ class NetworkDiagnosticActivity : Activity() {
     private lateinit var dnsModeBtn: TextView
     private lateinit var splitModeBtn: TextView
     private lateinit var splitAppsBtn: TextView
+    private lateinit var excludePushRow: LinearLayout
+    private lateinit var swExcludePush: Switch
+    private lateinit var verifyShieldBtn: TextView
+    private lateinit var verifyPillsRow: LinearLayout
 
     private lateinit var domainInput: EditText
     private lateinit var runButton: TextView
@@ -223,6 +246,11 @@ class NetworkDiagnosticActivity : Activity() {
         titleCol.addView(label(getString(R.string.wf_shield_title), 18f, R.color.text, true))
         shieldStatusLabel = label(getString(R.string.wf_state_off), 13f, R.color.sub)
         titleCol.addView(shieldStatusLabel)
+        telemetryLabel = label("", 12f, R.color.emerald).apply {
+            visibility = View.GONE
+            setPadding(0, dp(2), 0, 0)
+        }
+        titleCol.addView(telemetryLabel)
 
         shieldMasterSwitch = Switch(this).apply {
             setOnCheckedChangeListener { _, isChecked ->
@@ -234,7 +262,52 @@ class NetworkDiagnosticActivity : Activity() {
         header.addView(shieldMasterSwitch)
         c.addView(header)
 
-        fun toggleRow(titleRes: Int, onChange: (Boolean) -> Unit): Switch {
+        // 3 One-Tap Presets
+        val presetScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val presetDefs = listOf(
+            NetShieldPreset.HOTEL_TRAVEL to R.string.wf_preset_hotel,
+            NetShieldPreset.ADBLOCK_DAILY to R.string.wf_preset_adblock,
+            NetShieldPreset.UNBLOCK_DPI to R.string.wf_preset_unblock,
+        )
+        for ((preset, labelRes) in presetDefs) {
+            val chip = label(getString(labelRes), 12.5f, R.color.emerald, true).apply {
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                background = rounded(R.color.tonal, 14)
+                setOnClickListener {
+                    updateConfig(preset.applyTo(currentConfig))
+                }
+            }
+            presetChips[preset] = chip
+            presetRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        }
+        presetScroll.addView(presetRow)
+        c.addView(presetScroll)
+
+        // Verify Shield button + inline pass/fail pills (visible when Active)
+        verifyShieldBtn = label(getString(R.string.wf_verify_btn), 12.5f, R.color.card, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = rounded(R.color.emerald, 14)
+            visibility = View.GONE
+            setOnClickListener { runVerifyShield() }
+        }
+        c.addView(verifyShieldBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4); bottomMargin = dp(2) })
+
+        verifyPillsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        c.addView(verifyPillsRow)
+
+        fun toggleRow(titleRes: Int, onChange: (Boolean) -> Unit): Pair<LinearLayout, Switch> {
             val sw = Switch(this).apply {
                 setOnCheckedChangeListener { _, checked ->
                     if (!syncingShieldUi) onChange(checked)
@@ -248,11 +321,11 @@ class NetworkDiagnosticActivity : Activity() {
             r.addView(label(getString(titleRes), 14f, R.color.text), LinearLayout.LayoutParams(0, -2, 1f))
             r.addView(sw)
             c.addView(r)
-            return sw
+            return r to sw
         }
 
-        swBlockQuic = toggleRow(R.string.wf_fix_quic) { updateConfig(currentConfig.copy(blockQuic = it)) }
-        swCleanDns = toggleRow(R.string.wf_fix_dns) { updateConfig(currentConfig.copy(cleanDns = it)) }
+        swBlockQuic = toggleRow(R.string.wf_fix_quic) { updateConfig(currentConfig.copy(blockQuic = it)) }.second
+        swCleanDns = toggleRow(R.string.wf_fix_dns) { updateConfig(currentConfig.copy(cleanDns = it)) }.second
         dnsModeBtn = label("", 12.5f, R.color.emerald, true).apply {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = rounded(R.color.tonal, 12)
@@ -260,8 +333,8 @@ class NetworkDiagnosticActivity : Activity() {
             setOnClickListener { showDnsPickerDialog() }
         }
         c.addView(dnsModeBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2); bottomMargin = dp(4) })
-        swSafeMtu = toggleRow(R.string.wf_fix_mtu) { updateConfig(currentConfig.copy(safeMtu = it)) }
-        swDpiBypass = toggleRow(R.string.wf_fix_dpi) { updateConfig(currentConfig.copy(dpiBypass = it)) }
+        swSafeMtu = toggleRow(R.string.wf_fix_mtu) { updateConfig(currentConfig.copy(safeMtu = it)) }.second
+        swDpiBypass = toggleRow(R.string.wf_fix_dpi) { updateConfig(currentConfig.copy(dpiBypass = it)) }.second
 
         val chipsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -302,6 +375,12 @@ class NetworkDiagnosticActivity : Activity() {
         chipsRow.addView(splitAppsBtn)
         c.addView(chipsRow)
 
+        val (pushRow, pushSwitch) = toggleRow(R.string.wf_exclude_push) {
+            updateConfig(currentConfig.copy(excludePushApps = it))
+        }
+        excludePushRow = pushRow
+        swExcludePush = pushSwitch
+
         c.addView(
             sahlButton(getString(R.string.add_tile)) {
                 addQuickTile(WifiFixTile::class.java, R.string.wf_shield_title, R.drawable.ic_wifi)
@@ -316,8 +395,14 @@ class NetworkDiagnosticActivity : Activity() {
         syncShieldConfigUi()
         renderVerdictBanner()
         val st = WifiFixRuntimeState.status.value
-        if (st == BypassState.RUNNING) {
-            requestStartVpn()
+        if (st == BypassState.RUNNING || st == BypassState.STARTING) {
+            liveApplyJob?.cancel()
+            liveApplyJob = scope.launch {
+                delay(LIVE_APPLY_DEBOUNCE_MS)
+                bypassController.reload().onFailure {
+                    Toast.makeText(this@NetworkDiagnosticActivity, it.message ?: "Failed", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -327,6 +412,13 @@ class NetworkDiagnosticActivity : Activity() {
         swCleanDns.isChecked = currentConfig.cleanDns
         swSafeMtu.isChecked = currentConfig.safeMtu
         swDpiBypass.isChecked = currentConfig.dpiBypass
+        swExcludePush.isChecked = currentConfig.excludePushApps
+
+        for ((preset, chip) in presetChips) {
+            val matched = preset.matches(currentConfig)
+            chip.background = rounded(if (matched) R.color.emerald else R.color.tonal, 14)
+            chip.setTextColor(getColor(if (matched) R.color.card else R.color.emerald))
+        }
 
         dnsModeBtn.visibility = if (currentConfig.cleanDns) View.VISIBLE else View.GONE
         dnsModeBtn.text = dnsModeLabel()
@@ -347,6 +439,7 @@ class NetworkDiagnosticActivity : Activity() {
             getString(R.string.wf_split_all)
         }
         splitAppsBtn.visibility = if (isSelectedMode) View.VISIBLE else View.GONE
+        excludePushRow.visibility = if (isSelectedMode) View.GONE else View.VISIBLE
         syncingShieldUi = false
     }
 
@@ -359,40 +452,241 @@ class NetworkDiagnosticActivity : Activity() {
                 renderVerdictBanner()
 
                 timerJob?.cancel()
+                timerJob = null
                 when (st) {
                     BypassState.IDLE -> {
                         shieldStatusLabel.text = getString(R.string.wf_state_off)
                         shieldStatusLabel.setTextColor(getColor(R.color.sub))
+                        telemetryLabel.visibility = View.GONE
+                        verifyShieldBtn.visibility = View.GONE
+                        verifyPillsRow.visibility = View.GONE
+                        verifyJob?.cancel()
                     }
                     BypassState.STARTING -> {
                         shieldStatusLabel.text = getString(R.string.wf_state_connecting)
                         shieldStatusLabel.setTextColor(getColor(R.color.emerald))
+                        telemetryLabel.visibility = View.GONE
+                        verifyShieldBtn.visibility = View.GONE
+                        verifyPillsRow.visibility = View.GONE
                     }
                     BypassState.STOPPING -> {
                         shieldStatusLabel.text = getString(R.string.wf_state_stopping)
                         shieldStatusLabel.setTextColor(getColor(R.color.sub))
+                        telemetryLabel.visibility = View.GONE
+                        verifyShieldBtn.visibility = View.GONE
+                        verifyPillsRow.visibility = View.GONE
                     }
                     BypassState.ERROR -> {
                         val err = WifiFixRuntimeState.lastError.value ?: ""
                         shieldStatusLabel.text = getString(R.string.wf_state_error, err)
                         shieldStatusLabel.setTextColor(getColor(R.color.danger))
+                        telemetryLabel.visibility = View.GONE
+                        verifyShieldBtn.visibility = View.GONE
+                        verifyPillsRow.visibility = View.GONE
                     }
                     BypassState.RUNNING -> {
                         shieldStatusLabel.setTextColor(getColor(R.color.ok))
-                        timerJob = scope.launch {
-                            while (isActive) {
-                                val startMs = WifiFixRuntimeState.startedAtMs.value ?: System.currentTimeMillis()
-                                val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
-                                val mm = sec / 60L
-                                val ss = sec % 60L
-                                val fmt = String.format(Locale.US, "%02d:%02d", mm, ss)
-                                shieldStatusLabel.text = getString(R.string.wf_state_active, fmt)
-                                delay(1000L)
-                            }
-                        }
+                        telemetryLabel.visibility = View.VISIBLE
+                        verifyShieldBtn.visibility = View.VISIBLE
+                        startForegroundPollingIfRunning()
                     }
                 }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isForeground = true
+        startForegroundPollingIfRunning()
+    }
+
+    override fun onStop() {
+        isForeground = false
+        timerJob?.cancel()
+        timerJob = null
+        super.onStop()
+    }
+
+    private fun startForegroundPollingIfRunning() {
+        timerJob?.cancel()
+        timerJob = null
+        if (!isForeground || WifiFixRuntimeState.status.value != BypassState.RUNNING) return
+        timerJob = scope.launch {
+            while (isActive && isForeground && WifiFixRuntimeState.status.value == BypassState.RUNNING) {
+                val startMs = WifiFixRuntimeState.startedAtMs.value ?: System.currentTimeMillis()
+                val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
+                val mm = sec / 60L
+                val ss = sec % 60L
+                val fmt = String.format(Locale.US, "%02d:%02d", mm, ss)
+                shieldStatusLabel.text = getString(R.string.wf_state_active, fmt)
+
+                val snap = WifiFixRuntimeState.telemetry.value
+                val ipStack = if (snap.hasIpv6) "IPv4+IPv6" else "IPv4"
+                val dnsLabel = if (currentConfig.cleanDns) {
+                    val preset = snap.activeDns ?: DnsPreset.resolve(
+                        currentConfig.dnsPreset,
+                        WifiFixPrefs.loadAutoDns(this@NetworkDiagnosticActivity)?.preset,
+                    )
+                    NetShieldTunnelConfig.shortDnsName(preset)
+                } else {
+                    "System DNS"
+                }
+                val quicCount = bypassController.getQuicBlockedCount()
+                telemetryLabel.text = if (currentConfig.blockQuic) {
+                    getString(R.string.wf_telemetry_fmt, snap.transportLabel, ipStack, dnsLabel, quicCount)
+                } else {
+                    getString(R.string.wf_telemetry_quic_open, snap.transportLabel, ipStack, dnsLabel)
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun runVerifyShield() {
+        verifyJob?.cancel()
+        verifyShieldBtn.isEnabled = false
+        verifyShieldBtn.text = getString(R.string.wf_verify_running)
+        verifyPillsRow.removeAllViews()
+        verifyPillsRow.visibility = View.VISIBLE
+
+        val cfgSnapshot = currentConfig
+        val autoDnsSnapshot = WifiFixPrefs.loadAutoDns(this)?.preset
+
+        verifyJob = scope.launch {
+            val results = withContext(Dispatchers.IO) {
+                val proxyDeferred = async {
+                    withTimeoutOrNull(2200L) { probeSocksProxy() } ?: (false to 0L)
+                }
+                val dnsDeferred = async {
+                    withTimeoutOrNull(2200L) { probeActiveDns(cfgSnapshot, autoDnsSnapshot) } ?: (false to getString(R.string.wf_verify_dns_fail))
+                }
+                val quicCount = bypassController.getQuicBlockedCount()
+                Triple(proxyDeferred.await(), dnsDeferred.await(), quicCount)
+            }
+
+            if (!isActive || WifiFixRuntimeState.status.value != BypassState.RUNNING) return@launch
+
+            val (proxyOk, proxyMs) = results.first
+            val (dnsOk, dnsText) = results.second
+            val quicCount = results.third
+
+            verifyPillsRow.removeAllViews()
+            verifyPillsRow.addView(
+                verifyPill(
+                    text = if (proxyOk) getString(R.string.wf_verify_proxy_ok, proxyMs) else getString(R.string.wf_verify_proxy_fail),
+                    ok = proxyOk,
+                )
+            )
+            verifyPillsRow.addView(
+                verifyPill(
+                    text = dnsText,
+                    ok = dnsOk,
+                )
+            )
+            verifyPillsRow.addView(
+                verifyPill(
+                    text = if (cfgSnapshot.blockQuic) {
+                        getString(R.string.wf_verify_quic_on, quicCount)
+                    } else {
+                        getString(R.string.wf_verify_quic_off, quicCount)
+                    },
+                    ok = cfgSnapshot.blockQuic,
+                )
+            )
+
+            verifyShieldBtn.isEnabled = true
+            verifyShieldBtn.text = getString(R.string.wf_verify_btn)
+        }
+    }
+
+    private fun verifyPill(text: String, ok: Boolean): TextView =
+        label(text, 12f, R.color.card, true).apply {
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = rounded(if (ok) R.color.ok else R.color.danger, 10)
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
+        }
+
+    private fun probeSocksProxy(): Pair<Boolean, Long> {
+        val start = System.nanoTime()
+        return try {
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress(NetShieldTunnelConfig.SOCKS_HOST, NetShieldTunnelConfig.SOCKS_PORT))
+            val conn = (URL("https://connectivitycheck.gstatic.com/generate_204").openConnection(proxy) as HttpsURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 2000
+                readTimeout = 2000
+                instanceFollowRedirects = false
+            }
+            try {
+                val code = conn.responseCode
+                val ms = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
+                (code in 200..399) to ms
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Throwable) {
+            false to 0L
+        }
+    }
+
+    private fun probeActiveDns(cfg: WifiFixConfig, cachedAuto: DnsPreset?): Pair<Boolean, String> {
+        if (!cfg.cleanDns) {
+            return true to getString(R.string.wf_verify_dns_system)
+        }
+        val resolved = DnsPreset.resolve(cfg.dnsPreset, cachedAuto)
+        val serverIp = resolved.v4.firstOrNull() ?: return false to getString(R.string.wf_verify_dns_fail)
+        return try {
+            val respOk = sendDnsUdpQuery(serverIp, "example.com") { buf, len ->
+                len >= 12 && ((buf[3].toInt() and 0x0F) == 0)
+            }
+            if (!respOk) return false to getString(R.string.wf_verify_dns_fail)
+
+            if (resolved == DnsPreset.ADGUARD_ADBLOCK) {
+                val adBlocked = sendDnsUdpQuery(serverIp, "doubleclick.net") { buf, len ->
+                    NetShieldTunnelConfig.isAdBlockDnsResponse(buf, len)
+                }
+                if (adBlocked) {
+                    return true to getString(R.string.wf_verify_dns_adblock)
+                }
+            }
+            true to getString(R.string.wf_verify_dns_ok, NetShieldTunnelConfig.shortDnsName(resolved))
+        } catch (_: Throwable) {
+            false to getString(R.string.wf_verify_dns_fail)
+        }
+    }
+
+    private fun sendDnsUdpQuery(
+        serverIp: String,
+        domain: String,
+        validator: (ByteArray, Int) -> Boolean,
+    ): Boolean {
+        val labels = domain.split('.').filter { it.isNotEmpty() }
+        val qnameLen = labels.sumOf { 1 + it.length } + 1
+        val packet = ByteBuffer.allocate(12 + qnameLen + 4).apply {
+            putShort((SecureRandom().nextInt() and 0xFFFF).toShort())
+            putShort(0x0100.toShort())
+            putShort(1)
+            putShort(0)
+            putShort(0)
+            putShort(0)
+            for (lbl in labels) {
+                val b = lbl.toByteArray(Charsets.US_ASCII)
+                put(b.size.toByte())
+                put(b)
+            }
+            put(0)
+            putShort(1)
+            putShort(1)
+        }.array()
+
+        DatagramSocket().use { socket ->
+            socket.soTimeout = 1800
+            val addr = InetAddress.getByName(serverIp)
+            socket.send(DatagramPacket(packet, packet.size, addr, 53))
+            val buf = ByteArray(512)
+            val resp = DatagramPacket(buf, buf.size)
+            socket.receive(resp)
+            return validator(buf, resp.length)
         }
     }
 
@@ -457,7 +751,7 @@ class NetworkDiagnosticActivity : Activity() {
             WifiFixPrefs.saveAutoDns(this@NetworkDiagnosticActivity, r)
             syncShieldConfigUi()
             if (WifiFixRuntimeState.status.value == BypassState.RUNNING && currentConfig.dnsPreset == DnsPreset.AUTO_FASTEST) {
-                requestStartVpn()
+                bypassController.reload()
             }
         }
     }
@@ -731,6 +1025,8 @@ class NetworkDiagnosticActivity : Activity() {
 
     override fun onDestroy() {
         timerJob?.cancel()
+        liveApplyJob?.cancel()
+        verifyJob?.cancel()
         scope.cancel()
         super.onDestroy()
     }
