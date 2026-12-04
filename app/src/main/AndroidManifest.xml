@@ -176,6 +176,17 @@
         </service>
         <activity android:name=".SpeedActivity" android:exported="false" android:label="@string/speed_t" />
         <activity android:name=".NetworkDiagnosticActivity" android:exported="false" android:label="@string/net_diag_t" android:windowSoftInputMode="adjustResize" />
+        <service android:name=".SahlWifiFixVpnService" android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local Wi-Fi restriction fixer (clean DNS, MTU clamp, QUIC fallback, and local DPI bypass)" />
+        </service>
+        <service android:name=".WifiFixTile" android:exported="true" android:label="@string/wf_shield_title" android:icon="@drawable/ic_wifi"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
         <activity android:name=".DataActivity" android:exported="false" android:label="@string/data_t" />
         <activity android:name=".LauncherActivity" android:exported="false" android:label="@string/launcher_t" />
         <activity android:name=".ScreenLightActivity" android:exported="false" android:label="@string/light_t"
