@@ -48,6 +48,20 @@ enum class VerdictLevel {
     BLOCKED,
 }
 
+enum class DnsTlsProbeStatus {
+    NOT_CHECKED,
+    CLEAN,
+    CERT_OR_MITM,
+    DPI_RESET,
+    TIMEOUT_OR_ERROR,
+}
+
+data class DnsHostAssessment(
+    val status: CheckStatus,
+    val summary: String,
+    val tags: Set<String>,
+)
+
 data class DiagnosticCheckResult(
     val kind: CheckKind,
     val status: CheckStatus,
@@ -197,6 +211,98 @@ class NetworkDiagnosticEngine(
         private fun ipv4Prefix16(ip: String): String? {
             val parts = ip.split('.')
             return if (parts.size == 4) "${parts[0]}.${parts[1]}" else null
+        }
+
+        /**
+         * Evaluates DNS integrity for a single host without false-positiving on CDN geo-DNS differences.
+         * Only flags WARNING/BLOCKED if System DNS fails while DoH succeeds, returns bogon/private IPs,
+         * or if TLS to the System DNS IP fails with a certificate mismatch or connection reset.
+         */
+        fun assessDnsHost(
+            sysIps: List<String>,
+            dohIps: List<String>?,
+            tlsOnSysIp: DnsTlsProbeStatus,
+        ): DnsHostAssessment {
+            val bogonIps = sysIps.filter { isBogonOrPrivateIp(it) }
+            if (bogonIps.isNotEmpty()) {
+                return DnsHostAssessment(
+                    status = CheckStatus.BLOCKED,
+                    summary = "DNS poisoning: bogon/private IP returned",
+                    tags = setOf(TAG_DNS_BLOCKED, TAG_DNS_BOGON),
+                )
+            }
+            if (sysIps.isEmpty() && !dohIps.isNullOrEmpty()) {
+                return DnsHostAssessment(
+                    status = CheckStatus.BLOCKED,
+                    summary = "System DNS failed while DoH resolved",
+                    tags = setOf(TAG_DNS_BLOCKED),
+                )
+            }
+            if (sysIps.isEmpty()) {
+                return DnsHostAssessment(
+                    status = CheckStatus.BLOCKED,
+                    summary = "System DNS resolution failed",
+                    tags = setOf(TAG_DNS_BLOCKED),
+                )
+            }
+
+            // System DNS returned valid public IPs
+            if (tlsOnSysIp == DnsTlsProbeStatus.CERT_OR_MITM) {
+                return DnsHostAssessment(
+                    status = CheckStatus.BLOCKED,
+                    summary = "System DNS IP failed TLS cert check (possible hijack)",
+                    tags = setOf(TAG_DNS_BLOCKED, TAG_TLS_MITM),
+                )
+            }
+            if (tlsOnSysIp == DnsTlsProbeStatus.DPI_RESET) {
+                return DnsHostAssessment(
+                    status = CheckStatus.WARNING,
+                    summary = "Valid public IPs, but TLS to System DNS IP was reset",
+                    tags = setOf(TAG_DPI_RESET),
+                )
+            }
+
+            if (dohIps != null && dohIps.isNotEmpty() && !hasPrefixOverlap(sysIps, dohIps)) {
+                return DnsHostAssessment(
+                    status = CheckStatus.PASS,
+                    summary = "Valid CDN IPs (System DNS & DoH differ)",
+                    tags = emptySet(),
+                )
+            }
+            if (dohIps == null) {
+                return DnsHostAssessment(
+                    status = CheckStatus.PASS,
+                    summary = "Valid public IPs (DoH unreachable)",
+                    tags = emptySet(),
+                )
+            }
+            return DnsHostAssessment(
+                status = CheckStatus.PASS,
+                summary = "System DNS matches DoH",
+                tags = emptySet(),
+            )
+        }
+
+        /**
+         * Maps diagnostic results to a recommended [WifiFixConfig], or returns null if no restriction was found.
+         */
+        fun recommendWifiFix(
+            results: List<DiagnosticCheckResult>,
+            base: WifiFixConfig = WifiFixConfig(),
+        ): WifiFixConfig? {
+            val byKind = results.associateBy { it.kind }
+            val udpBad = byKind[CheckKind.UDP_QUIC]?.status in setOf(CheckStatus.WARNING, CheckStatus.BLOCKED)
+            val dnsBad = byKind[CheckKind.DNS_INTEGRITY]?.status in setOf(CheckStatus.WARNING, CheckStatus.BLOCKED)
+            val tlsBad = byKind[CheckKind.TLS_SNI_DPI]?.status in setOf(CheckStatus.WARNING, CheckStatus.BLOCKED)
+
+            if (!udpBad && !dnsBad && !tlsBad) return null
+
+            return base.copy(
+                blockQuic = if (udpBad) true else base.blockQuic,
+                safeMtu = if (udpBad) true else base.safeMtu,
+                cleanDns = if (dnsBad) true else base.cleanDns,
+                dpiBypass = if (tlsBad) true else base.dpiBypass,
+            )
         }
 
         /**
@@ -464,9 +570,10 @@ class NetworkDiagnosticEngine(
         }
 
         val details = StringBuilder()
-        var anyBlocked = false
-        var anyWarning = false
+        var worstStatus = CheckStatus.PASS
+        var chosenSummary = "Valid CDN IPs (${domains.joinToString(", ")})"
         val tags = HashSet<String>()
+        val timeout = minOf(perCheckTimeoutMs.toInt(), 2_500)
 
         for (host in domains) {
             val sysIps = try {
@@ -480,7 +587,7 @@ class NetworkDiagnosticEngine(
             }
 
             val dohIps = try {
-                queryDohARecords(host, minOf(perCheckTimeoutMs.toInt(), 2_500))
+                queryDohARecords(host, timeout)
             } catch (e: Exception) {
                 details.appendLine("$host [DoH 1.1.1.1]: FAILED (${e.javaClass.simpleName}: ${e.message})")
                 null
@@ -489,49 +596,37 @@ class NetworkDiagnosticEngine(
                 details.appendLine("$host [DoH 1.1.1.1]: ${if (dohIps.isEmpty()) "(empty)" else dohIps.joinToString(", ")}")
             }
 
-            val bogonIps = sysIps.filter { isBogonOrPrivateIp(it) }
-            when {
-                bogonIps.isNotEmpty() -> {
-                    anyBlocked = true
-                    tags.add(TAG_DNS_BLOCKED)
-                    tags.add(TAG_DNS_BOGON)
+            val hasNonBogonSys = sysIps.isNotEmpty() && sysIps.none { isBogonOrPrivateIp(it) }
+            val needsTlsVerify = hasNonBogonSys && (dohIps == null || (dohIps.isNotEmpty() && !hasPrefixOverlap(sysIps, dohIps)))
+            val tlsStatus = if (needsTlsVerify) {
+                val probe = probeTlsSni(host, timeout, connectIp = sysIps.first())
+                details.appendLine("$host [TLS @ ${sysIps.first()}]: ${probe.detail}")
+                when (probe.outcome) {
+                    TlsOutcome.CLEAN -> DnsTlsProbeStatus.CLEAN
+                    TlsOutcome.SSL_ERROR -> DnsTlsProbeStatus.CERT_OR_MITM
+                    TlsOutcome.RESET -> DnsTlsProbeStatus.DPI_RESET
+                    TlsOutcome.TIMEOUT, TlsOutcome.OTHER_ERROR -> DnsTlsProbeStatus.TIMEOUT_OR_ERROR
                 }
-                sysIps.isEmpty() && !dohIps.isNullOrEmpty() -> {
-                    anyBlocked = true
-                    tags.add(TAG_DNS_BLOCKED)
-                }
-                sysIps.isEmpty() && dohIps == null -> {
-                    anyBlocked = true
-                    tags.add(TAG_DNS_BLOCKED)
-                }
-                dohIps == null -> {
-                    anyWarning = true
-                }
-                dohIps.isNotEmpty() && !hasPrefixOverlap(sysIps, dohIps) -> {
-                    anyWarning = true
-                    tags.add(TAG_DNS_DIVERGE)
-                }
+            } else {
+                DnsTlsProbeStatus.NOT_CHECKED
+            }
+
+            val assessment = assessDnsHost(sysIps, dohIps, tlsStatus)
+            tags.addAll(assessment.tags)
+            if (assessment.status.ordinal > worstStatus.ordinal) {
+                worstStatus = assessment.status
+                chosenSummary = assessment.summary
+            } else if (worstStatus == CheckStatus.PASS && assessment.summary.contains("CDN")) {
+                chosenSummary = assessment.summary
             }
         }
 
         val elapsed = (System.nanoTime() - t0) / 1_000_000
-        val status = when {
-            anyBlocked -> CheckStatus.BLOCKED
-            anyWarning -> CheckStatus.WARNING
-            else -> CheckStatus.PASS
-        }
-        val summary = when {
-            tags.contains(TAG_DNS_BOGON) -> "DNS poisoning: bogon/private IP returned"
-            anyBlocked -> "System DNS failed while DoH resolved"
-            tags.contains(TAG_DNS_DIVERGE) -> "System DNS diverged from Cloudflare DoH"
-            anyWarning -> "DoH unreachable; system DNS returned public IPs"
-            else -> "System DNS matches DoH (${domains.joinToString(", ")})"
-        }
         DiagnosticCheckResult(
             kind = CheckKind.DNS_INTEGRITY,
-            status = status,
+            status = worstStatus,
             latencyMs = elapsed,
-            summary = summary,
+            summary = chosenSummary,
             rawDetails = details.toString().trim(),
             tags = tags,
         )
@@ -619,11 +714,11 @@ class NetworkDiagnosticEngine(
     private enum class TlsOutcome { CLEAN, RESET, TIMEOUT, SSL_ERROR, OTHER_ERROR }
     private data class TlsProbeResult(val outcome: TlsOutcome, val detail: String)
 
-    private fun probeTlsSni(host: String, timeoutMs: Int): TlsProbeResult {
+    private fun probeTlsSni(host: String, timeoutMs: Int, connectIp: String? = null): TlsProbeResult {
         val rawSocket = Socket()
         var sslSocket: SSLSocket? = null
         return try {
-            rawSocket.connect(InetSocketAddress(host, 443), timeoutMs)
+            rawSocket.connect(InetSocketAddress(connectIp ?: host, 443), timeoutMs)
             rawSocket.soTimeout = timeoutMs
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val ssl = factory.createSocket(rawSocket, host, 443, true) as SSLSocket

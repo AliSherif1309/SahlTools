@@ -673,4 +673,26 @@
     <string name="net_diag_chk_dns">سلامة DNS (النظام مقابل DoH)</string>
     <string name="net_diag_chk_tls">فحص TLS / SNI DPI</string>
     <string name="net_diag_chk_udp">اتصال UDP / QUIC</string>
+    <string name="wf_shield_title">درع الواي فاي</string>
+    <string name="wf_notif_title">درع الواي فاي من سهل نشط</string>
+    <string name="wf_notif_text">إصلاحات شبكة الواي فاي المحلية تعمل على الجهاز</string>
+    <string name="wf_apply_fix">تطبيق الإصلاح المقترح</string>
+    <string name="wf_fix_quic">منع QUIC (إجبار TCP / إيقاف UDP 443)</string>
+    <string name="wf_fix_dns">DNS نظيف (1.1.1.1 / 8.8.8.8)</string>
+    <string name="wf_fix_mtu">حجم MTU آمن (1280)</string>
+    <string name="wf_fix_dpi">تجاوز DPI (تقسيم TLS/SNI)</string>
+    <string name="wf_preset_std">النمط: قياسي</string>
+    <string name="wf_preset_agg">النمط: مكثف</string>
+    <string name="wf_preset_tls">النمط: TLS فقط</string>
+    <string name="wf_split_all">التطبيقات: الكل</string>
+    <string name="wf_split_selected">التطبيقات: المحددة (%1$d)</string>
+    <string name="wf_pick_apps">اختيار التطبيقات</string>
+    <string name="wf_save">حفظ</string>
+    <string name="wf_state_off">غير متصل</string>
+    <string name="wf_state_connecting">جارٍ الاتصال…</string>
+    <string name="wf_state_stopping">جارٍ الإيقاف…</string>
+    <string name="wf_state_active">نشط · %1$s</string>
+    <string name="wf_state_active_short">نشط</string>
+    <string name="wf_state_error">خطأ: %1$s</string>
+    <string name="wf_vpn_denied">لم يتم منح إذن الشبكة الافتراضية (VPN)</string>
 </resources>

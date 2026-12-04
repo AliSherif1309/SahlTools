@@ -218,13 +218,108 @@ class NetworkDiagnosticTest {
     }
 
     @Test
-    fun phase2StubIsDisabledAndIdle() = runTest {
-        assertFalse(NetworkDiagnosticFlags.ENABLE_LOCAL_DPI_BYPASS)
+    fun phase2FlagAndStubState() = runTest {
+        assertTrue(NetworkDiagnosticFlags.ENABLE_LOCAL_DPI_BYPASS)
         val stub: LocalBypassController = StubLocalBypassController()
         assertEquals(BypassState.IDLE, stub.status.value)
         assertTrue(stub.start().isFailure)
         assertTrue(stub.stop().isSuccess)
         assertEquals(BypassState.IDLE, stub.status.value)
+    }
+
+    @Test
+    fun dnsHostAssessmentAllowsValidCdnDivergenceWhenTlsIsClean() {
+        val res = NetworkDiagnosticEngine.assessDnsHost(
+            sysIps = listOf("142.250.190.46"),
+            dohIps = listOf("192.178.50.78"),
+            tlsOnSysIp = DnsTlsProbeStatus.CLEAN,
+        )
+        assertEquals(CheckStatus.PASS, res.status)
+        assertTrue(res.summary.contains("CDN", ignoreCase = true))
+    }
+
+    @Test
+    fun dnsHostAssessmentAllowsPublicIpWhenDohUnreachable() {
+        val res = NetworkDiagnosticEngine.assessDnsHost(
+            sysIps = listOf("142.250.190.46"),
+            dohIps = null,
+            tlsOnSysIp = DnsTlsProbeStatus.CLEAN,
+        )
+        assertEquals(CheckStatus.PASS, res.status)
+    }
+
+    @Test
+    fun dnsHostAssessmentBlocksOnCertMismatchOrBogonOrEmpty() {
+        val certFail = NetworkDiagnosticEngine.assessDnsHost(
+            sysIps = listOf("203.0.113.10"),
+            dohIps = listOf("142.250.190.46"),
+            tlsOnSysIp = DnsTlsProbeStatus.CERT_OR_MITM,
+        )
+        assertEquals(CheckStatus.BLOCKED, certFail.status)
+
+        val bogon = NetworkDiagnosticEngine.assessDnsHost(
+            sysIps = listOf("127.0.0.1"),
+            dohIps = listOf("142.250.190.46"),
+            tlsOnSysIp = DnsTlsProbeStatus.NOT_CHECKED,
+        )
+        assertEquals(CheckStatus.BLOCKED, bogon.status)
+
+        val emptySys = NetworkDiagnosticEngine.assessDnsHost(
+            sysIps = emptyList(),
+            dohIps = listOf("142.250.190.46"),
+            tlsOnSysIp = DnsTlsProbeStatus.NOT_CHECKED,
+        )
+        assertEquals(CheckStatus.BLOCKED, emptySys.status)
+    }
+
+    @Test
+    fun recommendWifiFixMapsEachFailureCorrectly() {
+        val allPass = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            pass(CheckKind.DNS_INTEGRITY),
+            pass(CheckKind.TLS_SNI_DPI),
+            pass(CheckKind.UDP_QUIC),
+        )
+        assertEquals(null, NetworkDiagnosticEngine.recommendWifiFix(allPass))
+
+        val base = WifiFixConfig(
+            blockQuic = false,
+            cleanDns = false,
+            safeMtu = false,
+            dpiBypass = false,
+            dpiPreset = DpiPreset.AGGRESSIVE,
+            splitTunnelMode = SplitTunnelMode.SELECTED_APPS,
+            selectedPackages = setOf("com.google.android.youtube"),
+        )
+
+        val udpOnly = NetworkDiagnosticEngine.recommendWifiFix(
+            listOf(
+                pass(CheckKind.CAPTIVE_PORTAL),
+                pass(CheckKind.DNS_INTEGRITY),
+                pass(CheckKind.TLS_SNI_DPI),
+                DiagnosticCheckResult(CheckKind.UDP_QUIC, CheckStatus.WARNING, 2000, "QUIC timeout"),
+            ),
+            base,
+        )!!
+        assertTrue(udpOnly.blockQuic)
+        assertTrue(udpOnly.safeMtu)
+        assertFalse(udpOnly.cleanDns)
+        assertFalse(udpOnly.dpiBypass)
+        assertEquals(DpiPreset.AGGRESSIVE, udpOnly.dpiPreset)
+        assertEquals(setOf("com.google.android.youtube"), udpOnly.selectedPackages)
+
+        val dnsAndTls = NetworkDiagnosticEngine.recommendWifiFix(
+            listOf(
+                pass(CheckKind.CAPTIVE_PORTAL),
+                DiagnosticCheckResult(CheckKind.DNS_INTEGRITY, CheckStatus.BLOCKED, 30, "DNS blocked"),
+                DiagnosticCheckResult(CheckKind.TLS_SNI_DPI, CheckStatus.BLOCKED, 80, "Reset"),
+                pass(CheckKind.UDP_QUIC),
+            ),
+            base,
+        )!!
+        assertTrue(dnsAndTls.cleanDns)
+        assertTrue(dnsAndTls.dpiBypass)
+        assertFalse(dnsAndTls.blockQuic)
     }
 
     private fun pass(kind: CheckKind) = DiagnosticCheckResult(

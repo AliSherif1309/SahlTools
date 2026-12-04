@@ -673,4 +673,26 @@ Password: %2$s</string>
     <string name="net_diag_chk_dns">DNS Integrity (System vs DoH)</string>
     <string name="net_diag_chk_tls">TLS / SNI DPI</string>
     <string name="net_diag_chk_udp">UDP / QUIC Reachability</string>
+    <string name="wf_shield_title">Wi-Fi Shield</string>
+    <string name="wf_notif_title">Sahl Wi-Fi Shield is active</string>
+    <string name="wf_notif_text">Local hotel/public Wi-Fi fixes are running on-device</string>
+    <string name="wf_apply_fix">Apply Recommended Fix</string>
+    <string name="wf_fix_quic">Block QUIC (Force TCP / Kill UDP 443)</string>
+    <string name="wf_fix_dns">Clean DNS (1.1.1.1 / 8.8.8.8)</string>
+    <string name="wf_fix_mtu">Safe MTU (1280)</string>
+    <string name="wf_fix_dpi">DPI Bypass (TLS/SNI Split)</string>
+    <string name="wf_preset_std">Preset: Standard</string>
+    <string name="wf_preset_agg">Preset: Aggressive</string>
+    <string name="wf_preset_tls">Preset: TLS-only</string>
+    <string name="wf_split_all">Apps: All Apps</string>
+    <string name="wf_split_selected">Apps: Selected (%1$d)</string>
+    <string name="wf_pick_apps">Choose Apps</string>
+    <string name="wf_save">Save</string>
+    <string name="wf_state_off">Disconnected</string>
+    <string name="wf_state_connecting">Connecting…</string>
+    <string name="wf_state_stopping">Stopping…</string>
+    <string name="wf_state_active">Active · %1$s</string>
+    <string name="wf_state_active_short">Active</string>
+    <string name="wf_state_error">Error: %1$s</string>
+    <string name="wf_vpn_denied">VPN permission was not granted</string>
 </resources>

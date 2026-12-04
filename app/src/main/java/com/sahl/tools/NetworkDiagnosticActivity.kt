@@ -1,37 +1,65 @@
 package com.sahl.tools
 
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.VpnService
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
- * UI screen for the Network Diagnostic (Wi-Fi Tester) tool.
- * Detects captive portals, DNS tampering, TLS/SNI DPI resets, and UDP/QUIC blocking.
+ * UI screen for Network Diagnostic (Wi-Fi Tester) + Adaptive Local Wi-Fi Shield (Phase 2).
  */
 class NetworkDiagnosticActivity : Activity() {
 
+    companion object {
+        const val EXTRA_AUTO_START_VPN = "auto_start_vpn"
+        private const val REQ_VPN_CONSENT = 4201
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val engine = NetworkDiagnosticEngine()
+    private lateinit var bypassController: LocalBypassController
     private var runJob: Job? = null
+    private var timerJob: Job? = null
 
     private lateinit var verdictBanner: LinearLayout
     private lateinit var verdictTitle: TextView
     private lateinit var verdictAdvice: TextView
+    private lateinit var applyFixBtn: TextView
     private lateinit var copyReportBtn: TextView
+
+    // Wi-Fi Shield Card views
+    private lateinit var shieldStatusLabel: TextView
+    private lateinit var shieldMasterSwitch: Switch
+    private lateinit var swBlockQuic: Switch
+    private lateinit var swCleanDns: Switch
+    private lateinit var swSafeMtu: Switch
+    private lateinit var swDpiBypass: Switch
+    private lateinit var dpiPresetBtn: TextView
+    private lateinit var splitModeBtn: TextView
+    private lateinit var splitAppsBtn: TextView
 
     private lateinit var domainInput: EditText
     private lateinit var runButton: TextView
@@ -50,16 +78,32 @@ class NetworkDiagnosticActivity : Activity() {
 
     private val cardViews = LinkedHashMap<CheckKind, CheckCardViews>()
     private var lastReportText: String = ""
+    private var pendingRecommendedConfig: WifiFixConfig? = null
+    private var currentConfig: WifiFixConfig = WifiFixConfig()
+    private var syncingShieldUi = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val col = sahlScreen(getString(R.string.net_diag_t))
-        col.addView(
-            label(getString(R.string.net_diag_d), 14f, R.color.sub)
-                .apply { setPadding(0, 0, 0, dp(12)) }
-        )
+        bypassController = LocalBypassControllerImpl(this)
+        currentConfig = WifiFixPrefs.load(this)
 
-        // Summary verdict banner (at the top, visible once completed)
+        // Root wrapper handles system bar / cutout / IME insets so scrolled content never overlaps the status bar
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.bg))
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(32))
+        }
+        col.addView(label(getString(R.string.net_diag_t), 26f, R.color.emerald, true).apply {
+            setPadding(0, 0, 0, dp(8))
+        })
+        col.addView(label(getString(R.string.net_diag_d), 14f, R.color.sub).apply {
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        // 1. Summary Verdict Banner (visible once diagnostic completes)
         verdictBanner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -68,6 +112,23 @@ class NetworkDiagnosticActivity : Activity() {
         }
         verdictTitle = label("", 18f, R.color.card, true)
         verdictAdvice = label("", 14f, R.color.card).apply { setPadding(0, dp(6), 0, dp(10)) }
+        val bannerActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        applyFixBtn = label(getString(R.string.wf_apply_fix), 14f, R.color.emerald_dark, true).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = rounded(R.color.gold, 16)
+            setOnClickListener {
+                val rec = pendingRecommendedConfig ?: return@setOnClickListener
+                currentConfig = rec
+                WifiFixPrefs.save(this@NetworkDiagnosticActivity, rec)
+                syncShieldConfigUi()
+                requestStartVpn()
+            }
+        }
         copyReportBtn = label(getString(R.string.net_diag_copy), 14f, R.color.card, true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(8), dp(14), dp(8))
@@ -80,12 +141,17 @@ class NetworkDiagnosticActivity : Activity() {
                 if (lastReportText.isNotBlank()) copy(lastReportText)
             }
         }
+        bannerActions.addView(applyFixBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        bannerActions.addView(copyReportBtn, LinearLayout.LayoutParams(-2, -2))
         verdictBanner.addView(verdictTitle)
         verdictBanner.addView(verdictAdvice)
-        verdictBanner.addView(copyReportBtn, LinearLayout.LayoutParams(-2, -2))
+        verdictBanner.addView(bannerActions)
         col.addSpaced(verdictBanner)
 
-        // Optional custom domain input + single-action Run button
+        // 2. Compact Wi-Fi Shield Card (Phase 2 Local VpnService)
+        col.addSpaced(buildWifiShieldCard())
+
+        // 3. Target domain input + single-action Run Wi-Fi Check button
         val inputCard = card()
         inputCard.addView(label(getString(R.string.net_diag_target_label), 13f, R.color.sub, true))
         domainInput = EditText(this).apply {
@@ -105,10 +171,7 @@ class NetworkDiagnosticActivity : Activity() {
             background = rounded(R.color.emerald, 24)
             setOnClickListener { startCheck() }
         }
-        inputCard.addView(
-            runButton,
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
-        )
+        inputCard.addView(runButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         progressRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -123,17 +186,275 @@ class NetworkDiagnosticActivity : Activity() {
         inputCard.addView(progressRow)
         col.addSpaced(inputCard)
 
-        // Check cards
+        // 4. Diagnostic Check Cards
         for (kind in CheckKind.entries) {
             val views = buildCheckCard(kind)
             cardViews[kind] = views
             col.addSpaced(views.container)
         }
 
-        // Phase 2 UI is intentionally gated behind NetworkDiagnosticFlags.ENABLE_LOCAL_DPI_BYPASS
-        if (NetworkDiagnosticFlags.ENABLE_LOCAL_DPI_BYPASS) {
-            // Reserved for Phase 2 LocalBypassController toggle once VpnService + ByeDPI are integrated.
+        val sv = ScrollView(this).apply {
+            clipToPadding = false
+            addView(col)
         }
+        root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root)
+        root.applySafeInsets(includeIme = true)
+
+        syncShieldConfigUi()
+        observeShieldState()
+
+        if (intent?.getBooleanExtra(EXTRA_AUTO_START_VPN, false) == true) {
+            requestStartVpn()
+        }
+    }
+
+    private fun buildWifiShieldCard(): LinearLayout {
+        val c = card()
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(label(getString(R.string.wf_shield_title), 18f, R.color.text, true))
+        shieldStatusLabel = label(getString(R.string.wf_state_off), 13f, R.color.sub)
+        titleCol.addView(shieldStatusLabel)
+
+        shieldMasterSwitch = Switch(this).apply {
+            setOnCheckedChangeListener { _, isChecked ->
+                if (syncingShieldUi) return@setOnCheckedChangeListener
+                if (isChecked) requestStartVpn() else stopVpn()
+            }
+        }
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(shieldMasterSwitch)
+        c.addView(header)
+
+        fun toggleRow(titleRes: Int, onChange: (Boolean) -> Unit): Switch {
+            val sw = Switch(this).apply {
+                setOnCheckedChangeListener { _, checked ->
+                    if (!syncingShieldUi) onChange(checked)
+                }
+            }
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(2))
+            }
+            r.addView(label(getString(titleRes), 14f, R.color.text), LinearLayout.LayoutParams(0, -2, 1f))
+            r.addView(sw)
+            c.addView(r)
+            return sw
+        }
+
+        swBlockQuic = toggleRow(R.string.wf_fix_quic) { updateConfig(currentConfig.copy(blockQuic = it)) }
+        swCleanDns = toggleRow(R.string.wf_fix_dns) { updateConfig(currentConfig.copy(cleanDns = it)) }
+        swSafeMtu = toggleRow(R.string.wf_fix_mtu) { updateConfig(currentConfig.copy(safeMtu = it)) }
+        swDpiBypass = toggleRow(R.string.wf_fix_dpi) { updateConfig(currentConfig.copy(dpiBypass = it)) }
+
+        val chipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        dpiPresetBtn = label("", 12.5f, R.color.emerald, true).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = rounded(R.color.tonal, 12)
+            setOnClickListener {
+                val next = when (currentConfig.dpiPreset) {
+                    DpiPreset.STANDARD -> DpiPreset.AGGRESSIVE
+                    DpiPreset.AGGRESSIVE -> DpiPreset.TLS_ONLY
+                    DpiPreset.TLS_ONLY -> DpiPreset.STANDARD
+                }
+                updateConfig(currentConfig.copy(dpiPreset = next))
+            }
+        }
+        splitModeBtn = label("", 12.5f, R.color.emerald, true).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = rounded(R.color.tonal, 12)
+            setOnClickListener {
+                val next = if (currentConfig.splitTunnelMode == SplitTunnelMode.ALL_APPS) {
+                    SplitTunnelMode.SELECTED_APPS
+                } else {
+                    SplitTunnelMode.ALL_APPS
+                }
+                updateConfig(currentConfig.copy(splitTunnelMode = next))
+            }
+        }
+        splitAppsBtn = label(getString(R.string.wf_pick_apps), 12.5f, R.color.emerald, true).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = rounded(R.color.tonal, 12)
+            setOnClickListener { showSplitAppsDialog() }
+        }
+        chipsRow.addView(dpiPresetBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        chipsRow.addView(splitModeBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        chipsRow.addView(splitAppsBtn)
+        c.addView(chipsRow)
+
+        c.addView(
+            sahlButton(getString(R.string.add_tile)) {
+                addQuickTile(WifiFixTile::class.java, R.string.wf_shield_title, R.drawable.ic_wifi)
+            }
+        )
+        return c
+    }
+
+    private fun updateConfig(updated: WifiFixConfig) {
+        currentConfig = updated
+        WifiFixPrefs.save(this, updated)
+        syncShieldConfigUi()
+        val st = WifiFixRuntimeState.status.value
+        if (st == BypassState.RUNNING) {
+            requestStartVpn()
+        }
+    }
+
+    private fun syncShieldConfigUi() {
+        syncingShieldUi = true
+        swBlockQuic.isChecked = currentConfig.blockQuic
+        swCleanDns.isChecked = currentConfig.cleanDns
+        swSafeMtu.isChecked = currentConfig.safeMtu
+        swDpiBypass.isChecked = currentConfig.dpiBypass
+
+        dpiPresetBtn.visibility = if (currentConfig.dpiBypass) View.VISIBLE else View.GONE
+        dpiPresetBtn.text = getString(
+            when (currentConfig.dpiPreset) {
+                DpiPreset.STANDARD -> R.string.wf_preset_std
+                DpiPreset.AGGRESSIVE -> R.string.wf_preset_agg
+                DpiPreset.TLS_ONLY -> R.string.wf_preset_tls
+            }
+        )
+
+        val isSelectedMode = currentConfig.splitTunnelMode == SplitTunnelMode.SELECTED_APPS
+        splitModeBtn.text = if (isSelectedMode) {
+            getString(R.string.wf_split_selected, currentConfig.selectedPackages.size)
+        } else {
+            getString(R.string.wf_split_all)
+        }
+        splitAppsBtn.visibility = if (isSelectedMode) View.VISIBLE else View.GONE
+        syncingShieldUi = false
+    }
+
+    private fun observeShieldState() {
+        scope.launch {
+            WifiFixRuntimeState.status.collect { st ->
+                syncingShieldUi = true
+                shieldMasterSwitch.isChecked = (st == BypassState.RUNNING || st == BypassState.STARTING)
+                syncingShieldUi = false
+
+                timerJob?.cancel()
+                when (st) {
+                    BypassState.IDLE -> {
+                        shieldStatusLabel.text = getString(R.string.wf_state_off)
+                        shieldStatusLabel.setTextColor(getColor(R.color.sub))
+                    }
+                    BypassState.STARTING -> {
+                        shieldStatusLabel.text = getString(R.string.wf_state_connecting)
+                        shieldStatusLabel.setTextColor(getColor(R.color.emerald))
+                    }
+                    BypassState.STOPPING -> {
+                        shieldStatusLabel.text = getString(R.string.wf_state_stopping)
+                        shieldStatusLabel.setTextColor(getColor(R.color.sub))
+                    }
+                    BypassState.ERROR -> {
+                        val err = WifiFixRuntimeState.lastError.value ?: ""
+                        shieldStatusLabel.text = getString(R.string.wf_state_error, err)
+                        shieldStatusLabel.setTextColor(getColor(R.color.danger))
+                    }
+                    BypassState.RUNNING -> {
+                        shieldStatusLabel.setTextColor(getColor(R.color.ok))
+                        timerJob = scope.launch {
+                            while (isActive) {
+                                val startMs = WifiFixRuntimeState.startedAtMs.value ?: System.currentTimeMillis()
+                                val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
+                                val mm = sec / 60L
+                                val ss = sec % 60L
+                                val fmt = String.format(Locale.US, "%02d:%02d", mm, ss)
+                                shieldStatusLabel.text = getString(R.string.wf_state_active, fmt)
+                                delay(1000L)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requestStartVpn() {
+        val prep = try {
+            VpnService.prepare(this)
+        } catch (t: Throwable) {
+            Toast.makeText(this, t.message ?: "VPN unavailable", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (prep != null) {
+            startActivityForResult(prep, REQ_VPN_CONSENT)
+        } else {
+            scope.launch {
+                bypassController.start().onFailure {
+                    Toast.makeText(this@NetworkDiagnosticActivity, it.message ?: "Failed", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun stopVpn() {
+        scope.launch { bypassController.stop() }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VPN_CONSENT) {
+            if (resultCode == RESULT_OK) {
+                scope.launch { bypassController.start() }
+            } else {
+                syncingShieldUi = true
+                shieldMasterSwitch.isChecked = false
+                syncingShieldUi = false
+                Toast.makeText(this, R.string.wf_vpn_denied, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun showSplitAppsDialog() {
+        val pm = packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launchIntent, PackageManager.MATCH_ALL)
+            .mapNotNull { it.activityInfo?.applicationInfo }
+            .distinctBy { it.packageName }
+            .filter { it.packageName != packageName }
+            .map { it.packageName to it.loadLabel(pm).toString() }
+            .sortedBy { it.second.lowercase() }
+
+        val selected = currentConfig.selectedPackages.toMutableSet()
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for ((pkg, name) in apps) {
+            val cb = CheckBox(this).apply {
+                text = name
+                typeface = sahlFont()
+                setTextColor(getColor(R.color.text))
+                isChecked = selected.contains(pkg)
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (isChecked) selected.add(pkg) else selected.remove(pkg)
+                }
+            }
+            listBox.addView(cb)
+        }
+        sahlDialog(
+            getString(R.string.wf_pick_apps),
+            listBox,
+            getString(android.R.string.cancel) to { d -> d.dismiss() },
+            getString(R.string.wf_save) to { d ->
+                updateConfig(
+                    currentConfig.copy(
+                        splitTunnelMode = SplitTunnelMode.SELECTED_APPS,
+                        selectedPackages = selected.toSet(),
+                    )
+                )
+                d.dismiss()
+            },
+        )
     }
 
     private fun buildCheckCard(kind: CheckKind): CheckCardViews {
@@ -173,10 +494,7 @@ class NetworkDiagnosticActivity : Activity() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             visibility = View.GONE
         }
-        c.addView(
-            rawDetails,
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
-        )
+        c.addView(rawDetails, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         val holder = CheckCardViews(c, badge, latency, summary, rawDetails, expandHint)
         c.setOnClickListener {
@@ -193,6 +511,8 @@ class NetworkDiagnosticActivity : Activity() {
     private fun startCheck() {
         runJob?.cancel()
         verdictBanner.visibility = View.GONE
+        applyFixBtn.visibility = View.GONE
+        pendingRecommendedConfig = null
         lastReportText = ""
         runButton.isEnabled = false
         runButton.alpha = 0.55f
@@ -246,6 +566,9 @@ class NetworkDiagnosticActivity : Activity() {
                 orderedResults,
                 verdict,
             )
+            pendingRecommendedConfig = NetworkDiagnosticEngine.recommendWifiFix(orderedResults, currentConfig)
+            applyFixBtn.visibility = if (pendingRecommendedConfig != null) View.VISIBLE else View.GONE
+
             verdictTitle.text = verdict.title
             verdictAdvice.text = verdict.advice
             val bgColor = when (verdict.level) {
@@ -292,6 +615,7 @@ class NetworkDiagnosticActivity : Activity() {
     )
 
     override fun onDestroy() {
+        timerJob?.cancel()
         scope.cancel()
         super.onDestroy()
     }
