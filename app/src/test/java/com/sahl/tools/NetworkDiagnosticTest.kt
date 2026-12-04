@@ -1,0 +1,236 @@
+package com.sahl.tools
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NetworkDiagnosticTest {
+
+    @Test
+    fun sanitizeDomainDefaultsAndStripsSchemes() {
+        assertEquals("youtube.com", NetworkDiagnosticEngine.sanitizeDomain(null))
+        assertEquals("youtube.com", NetworkDiagnosticEngine.sanitizeDomain("   "))
+        assertEquals("youtube.com", NetworkDiagnosticEngine.sanitizeDomain("https://youtube.com/watch?v=123"))
+        assertEquals("example.org", NetworkDiagnosticEngine.sanitizeDomain("  HTTP://Example.ORG:443/path "))
+        assertEquals("youtube.com", NetworkDiagnosticEngine.sanitizeDomain("bad domain with spaces"))
+    }
+
+    @Test
+    fun bogonAndPrivateIpsAreDetected() {
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("0.0.0.0"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("127.0.0.1"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("10.0.0.1"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("172.16.5.4"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("192.168.1.1"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("169.254.10.2"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("100.64.0.1"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("::1"))
+        assertTrue(NetworkDiagnosticEngine.isBogonOrPrivateIp("fc00::1"))
+
+        assertFalse(NetworkDiagnosticEngine.isBogonOrPrivateIp("142.250.190.46"))
+        assertFalse(NetworkDiagnosticEngine.isBogonOrPrivateIp("1.1.1.1"))
+        assertFalse(NetworkDiagnosticEngine.isBogonOrPrivateIp("8.8.8.8"))
+    }
+
+    @Test
+    fun parseDohARecordsExtractsType1Answers() {
+        val json = """
+            {
+              "Status": 0,
+              "Answer": [
+                {"name": "youtube.com", "type": 5, "data": "alias.example.com"},
+                {"name": "youtube.com", "type": 1, "data": "142.250.190.46"},
+                {"name": "youtube.com", "type": 1, "data": "142.250.190.78"}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(listOf("142.250.190.46", "142.250.190.78"), NetworkDiagnosticEngine.parseDohARecords(json))
+        assertEquals(emptyList<String>(), NetworkDiagnosticEngine.parseDohARecords("{}"))
+        assertEquals(emptyList<String>(), NetworkDiagnosticEngine.parseDohARecords("not-json"))
+    }
+
+    @Test
+    fun prefixOverlapDetectsSameCdnSubnet() {
+        assertTrue(
+            NetworkDiagnosticEngine.hasPrefixOverlap(
+                listOf("142.250.190.14"),
+                listOf("142.250.72.206")
+            )
+        )
+        assertFalse(
+            NetworkDiagnosticEngine.hasPrefixOverlap(
+                listOf("198.51.100.1"),
+                listOf("142.250.72.206")
+            )
+        )
+    }
+
+    @Test
+    fun verdictAllPassReturnsNoBlockDetected() {
+        val results = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            pass(CheckKind.DNS_INTEGRITY),
+            pass(CheckKind.TLS_SNI_DPI),
+            pass(CheckKind.UDP_QUIC),
+        )
+        val verdict = NetworkDiagnosticEngine.generateVerdict(results)
+        assertEquals(VerdictLevel.OK, verdict.level)
+        assertTrue(verdict.title.contains("No Block", ignoreCase = true))
+        assertTrue(verdict.advice.contains("throttling", ignoreCase = true))
+    }
+
+    @Test
+    fun verdictCaptivePortalTakesPrecedence() {
+        val results = listOf(
+            DiagnosticCheckResult(
+                CheckKind.CAPTIVE_PORTAL,
+                CheckStatus.WARNING,
+                120,
+                "Captive portal redirect",
+                tags = setOf(NetworkDiagnosticEngine.TAG_CAPTIVE_PORTAL),
+            ),
+            DiagnosticCheckResult(
+                CheckKind.DNS_INTEGRITY,
+                CheckStatus.BLOCKED,
+                50,
+                "DNS failed",
+                tags = setOf(NetworkDiagnosticEngine.TAG_DNS_BLOCKED),
+            ),
+        )
+        val verdict = NetworkDiagnosticEngine.generateVerdict(results)
+        assertEquals(VerdictLevel.BLOCKED, verdict.level)
+        assertTrue(verdict.title.contains("Captive Portal", ignoreCase = true))
+    }
+
+    @Test
+    fun verdictDnsBlockSuggestsDohOrPrivateDns() {
+        val results = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            DiagnosticCheckResult(
+                CheckKind.DNS_INTEGRITY,
+                CheckStatus.BLOCKED,
+                40,
+                "Bogon IP 127.0.0.1",
+                tags = setOf(NetworkDiagnosticEngine.TAG_DNS_BLOCKED, NetworkDiagnosticEngine.TAG_DNS_BOGON),
+            ),
+            pass(CheckKind.TLS_SNI_DPI),
+            pass(CheckKind.UDP_QUIC),
+        )
+        val verdict = NetworkDiagnosticEngine.generateVerdict(results)
+        assertEquals(VerdictLevel.BLOCKED, verdict.level)
+        assertTrue(verdict.title.contains("DNS Block", ignoreCase = true))
+        assertTrue(verdict.advice.contains("DoH", ignoreCase = true) || verdict.advice.contains("Private DNS", ignoreCase = true))
+    }
+
+    @Test
+    fun verdictDpiResetSuggestsBypassOrTcpVpn() {
+        val results = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            pass(CheckKind.DNS_INTEGRITY),
+            DiagnosticCheckResult(
+                CheckKind.TLS_SNI_DPI,
+                CheckStatus.BLOCKED,
+                85,
+                "Connection Reset",
+                tags = setOf(NetworkDiagnosticEngine.TAG_DPI_RESET),
+            ),
+            pass(CheckKind.UDP_QUIC),
+        )
+        val verdict = NetworkDiagnosticEngine.generateVerdict(results)
+        assertEquals(VerdictLevel.BLOCKED, verdict.level)
+        assertTrue(verdict.title.contains("DPI", ignoreCase = true))
+        assertTrue(verdict.advice.contains("Bypass", ignoreCase = true) || verdict.advice.contains("VPN", ignoreCase = true))
+    }
+
+    @Test
+    fun verdictDnsAndDpiCombined() {
+        val results = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            DiagnosticCheckResult(
+                CheckKind.DNS_INTEGRITY,
+                CheckStatus.BLOCKED,
+                30,
+                "DNS blocked",
+                tags = setOf(NetworkDiagnosticEngine.TAG_DNS_BLOCKED),
+            ),
+            DiagnosticCheckResult(
+                CheckKind.TLS_SNI_DPI,
+                CheckStatus.BLOCKED,
+                90,
+                "Connection reset",
+                tags = setOf(NetworkDiagnosticEngine.TAG_DPI_RESET),
+            ),
+            pass(CheckKind.UDP_QUIC),
+        )
+        val verdict = NetworkDiagnosticEngine.generateVerdict(results)
+        assertEquals(VerdictLevel.BLOCKED, verdict.level)
+        assertTrue(verdict.title.contains("DNS", ignoreCase = true))
+        assertTrue(verdict.title.contains("DPI", ignoreCase = true))
+    }
+
+    @Test
+    fun verdictUdpBlockedSuggestsTcpFallback() {
+        val results = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            pass(CheckKind.DNS_INTEGRITY),
+            pass(CheckKind.TLS_SNI_DPI),
+            DiagnosticCheckResult(
+                CheckKind.UDP_QUIC,
+                CheckStatus.BLOCKED,
+                2000,
+                "Strict UDP blocking",
+                tags = setOf(NetworkDiagnosticEngine.TAG_UDP_BLOCKED),
+            ),
+        )
+        val verdict = NetworkDiagnosticEngine.generateVerdict(results)
+        assertEquals(VerdictLevel.BLOCKED, verdict.level)
+        assertTrue(verdict.title.contains("UDP", ignoreCase = true))
+    }
+
+    @Test
+    fun verdictWarningReturnsWarningLevel() {
+        val results = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            pass(CheckKind.DNS_INTEGRITY),
+            pass(CheckKind.TLS_SNI_DPI),
+            DiagnosticCheckResult(
+                CheckKind.UDP_QUIC,
+                CheckStatus.WARNING,
+                2000,
+                "QUIC timed out",
+                tags = setOf(NetworkDiagnosticEngine.TAG_QUIC_TIMEOUT),
+            ),
+        )
+        val verdict = NetworkDiagnosticEngine.generateVerdict(results)
+        assertEquals(VerdictLevel.WARNING, verdict.level)
+    }
+
+    @Test
+    fun formatReportIncludesDomainVerdictAndChecks() {
+        val results = listOf(pass(CheckKind.CAPTIVE_PORTAL))
+        val verdict = DiagnosticVerdict(VerdictLevel.OK, "No Block Detected", "All clear")
+        val report = NetworkDiagnosticEngine.formatReport("youtube.com", results, verdict)
+        assertTrue(report.contains("Target: youtube.com"))
+        assertTrue(report.contains("No Block Detected"))
+        assertTrue(report.contains("CAPTIVE_PORTAL: PASS"))
+    }
+
+    @Test
+    fun phase2StubIsDisabledAndIdle() = runTest {
+        assertFalse(NetworkDiagnosticFlags.ENABLE_LOCAL_DPI_BYPASS)
+        val stub: LocalBypassController = StubLocalBypassController()
+        assertEquals(BypassState.IDLE, stub.status.value)
+        assertTrue(stub.start().isFailure)
+        assertTrue(stub.stop().isSuccess)
+        assertEquals(BypassState.IDLE, stub.status.value)
+    }
+
+    private fun pass(kind: CheckKind) = DiagnosticCheckResult(
+        kind = kind,
+        status = CheckStatus.PASS,
+        latencyMs = 25,
+        summary = "OK",
+    )
+}

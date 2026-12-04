@@ -654,4 +654,23 @@
     <string name="map_change_match">تغيير النتيجة</string>
     <string name="map_choose_match">اختر الموقع المطابق</string>
     <string name="map_use_name_only">البحث بالاسم فقط</string>
+    <string name="net_diag_t">فاحص الشبكة والواي فاي</string>
+    <string name="net_diag_d">يفحص شبكات الفنادق والواي فاي العام للكشف عن صفحات الدخول، وحجب DNS، وحجب TLS/SNI DPI، ومنع UDP/QUIC.</string>
+    <string name="net_diag_target_label">النطاق المستهدف (اختياري، الافتراضي youtube.com)</string>
+    <string name="net_diag_run">تشغيل فحص الواي فاي</string>
+    <string name="net_diag_running">جارٍ الفحص…</string>
+    <string name="net_diag_copy">نسخ التقرير</string>
+    <string name="net_diag_step_fmt">جارٍ فحص: %1$s…</string>
+    <string name="net_diag_waiting">في انتظار التشغيل</string>
+    <string name="net_diag_pending">قيد الانتظار</string>
+    <string name="net_diag_checking">جارٍ الفحص</string>
+    <string name="net_diag_pass">ناجح</string>
+    <string name="net_diag_warn">تحذير</string>
+    <string name="net_diag_blocked">محجوب</string>
+    <string name="net_diag_tap_details">اضغط لعرض التفاصيل التقنية</string>
+    <string name="net_diag_hide_details">اضغط لإخفاء التفاصيل التقنية</string>
+    <string name="net_diag_chk_captive">الاتصال وصفحة الدخول (Captive Portal)</string>
+    <string name="net_diag_chk_dns">سلامة DNS (النظام مقابل DoH)</string>
+    <string name="net_diag_chk_tls">فحص TLS / SNI DPI</string>
+    <string name="net_diag_chk_udp">اتصال UDP / QUIC</string>
 </resources>
