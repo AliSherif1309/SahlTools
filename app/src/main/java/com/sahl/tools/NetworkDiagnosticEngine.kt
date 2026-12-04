@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONObject
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -158,23 +157,30 @@ class NetworkDiagnosticEngine(
 
         /**
          * Parses Cloudflare DoH JSON (`application/dns-json`) A-record answers.
+         * Uses pure Kotlin so it runs identically on Android and in JVM unit tests.
          */
         fun parseDohARecords(jsonBody: String): List<String> {
-            return try {
-                val root = JSONObject(jsonBody)
-                val answers = root.optJSONArray("Answer") ?: return emptyList()
-                val ips = ArrayList<String>(answers.length())
-                for (i in 0 until answers.length()) {
-                    val item = answers.optJSONObject(i) ?: continue
-                    if (item.optInt("type", -1) == 1) {
-                        val data = item.optString("data", "").trim()
-                        if (data.isNotEmpty()) ips.add(data)
-                    }
+            val answerIdx = jsonBody.indexOf("\"Answer\"")
+            if (answerIdx < 0) return emptyList()
+            val arrStart = jsonBody.indexOf('[', answerIdx)
+            val arrEnd = jsonBody.indexOf(']', arrStart.coerceAtLeast(0))
+            if (arrStart < 0 || arrEnd <= arrStart) return emptyList()
+
+            val arraySlice = jsonBody.substring(arrStart + 1, arrEnd)
+            val objRegex = Regex("\\{[^}]*\\}")
+            val typeRegex = Regex("\"type\"\\s*:\\s*(\\d+)")
+            val dataRegex = Regex("\"data\"\\s*:\\s*\"([^\"]+)\"")
+
+            val ips = ArrayList<String>()
+            for (objMatch in objRegex.findAll(arraySlice)) {
+                val obj = objMatch.value
+                val type = typeRegex.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (type == 1) {
+                    val data = dataRegex.find(obj)?.groupValues?.getOrNull(1)?.trim()
+                    if (!data.isNullOrEmpty()) ips.add(data)
                 }
-                ips
-            } catch (_: Exception) {
-                emptyList()
             }
+            return ips
         }
 
         /**
