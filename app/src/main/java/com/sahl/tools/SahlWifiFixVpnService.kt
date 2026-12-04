@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
@@ -17,8 +18,12 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -47,37 +52,76 @@ object NetShieldTunnelConfig {
     val DNS_SERVERS_V4 = listOf("1.1.1.1", "8.8.8.8")
     val DNS_SERVERS_V6 = listOf("2606:4700:4700::1111", "2001:4860:4860::8888")
 
-    fun defaultRoutes(): List<Pair<String, Int>> = listOf(
-        "0.0.0.0" to 0,
-        "::" to 0,
-    )
+    fun isGlobalRoutableIpv6(addr: Inet6Address): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return false
+        }
+        val b0 = addr.address[0].toInt() and 0xFF
+        // Exclude ULA fc00::/7
+        return (b0 and 0xFE) != 0xFC
+    }
 
-    fun excludedLanPrefixes(): List<Pair<String, Int>> = listOf(
-        "192.168.0.0" to 16,
-        "172.16.0.0" to 12,
-        "169.254.0.0" to 16,
-        "fe80::" to 10,
-    )
+    fun hasGlobalIpv6(addresses: Iterable<InetAddress>, hasDefaultIpv6Route: Boolean): Boolean {
+        if (!hasDefaultIpv6Route) return false
+        return addresses.any { it is Inet6Address && isGlobalRoutableIpv6(it) }
+    }
 
-    fun dnsServers(cleanDns: Boolean): List<String> =
-        if (cleanDns) DNS_SERVERS_V4 + DNS_SERVERS_V6 else emptyList()
+    fun hasGlobalIpv6(linkProperties: LinkProperties?): Boolean {
+        if (linkProperties == null) return false
+        val hasDefaultV6Route = linkProperties.routes.any { route ->
+            route.isDefaultRoute &&
+                route.destination.address is Inet6Address &&
+                route.destination.prefixLength == 0
+        }
+        if (!hasDefaultV6Route) return false
+        return hasGlobalIpv6(linkProperties.linkAddresses.mapNotNull { it.address }, hasDefaultIpv6Route = true)
+    }
+
+    fun defaultRoutes(enableIpv6: Boolean = true): List<Pair<String, Int>> = if (enableIpv6) {
+        listOf(
+            "0.0.0.0" to 0,
+            "::" to 0,
+        )
+    } else {
+        listOf("0.0.0.0" to 0)
+    }
+
+    fun excludedLanPrefixes(enableIpv6: Boolean = true): List<Pair<String, Int>> = buildList {
+        add("192.168.0.0" to 16)
+        add("172.16.0.0" to 12)
+        add("169.254.0.0" to 16)
+        if (enableIpv6) {
+            add("fe80::" to 10)
+        }
+    }
+
+    fun dnsServers(cleanDns: Boolean, enableIpv6: Boolean = true): List<String> = when {
+        !cleanDns -> emptyList()
+        enableIpv6 -> DNS_SERVERS_V4 + DNS_SERVERS_V6
+        else -> DNS_SERVERS_V4
+    }
 
     fun buildTunnelYaml(
         mtu: Int,
         socksHost: String = SOCKS_HOST,
         socksPort: Int = SOCKS_PORT,
-    ): String = """
-        tunnel:
-          mtu: $mtu
-          ipv4: $TUN_IPV4
-          ipv6: $TUN_IPV6
-        socks5:
-          port: $socksPort
-          address: $socksHost
-          udp: 'udp'
-        misc:
-          log-level: warn
-    """.trimIndent()
+        enableIpv6: Boolean = true,
+    ): String = buildString {
+        appendLine("tunnel:")
+        appendLine("  mtu: $mtu")
+        appendLine("  ipv4: $TUN_IPV4")
+        if (enableIpv6) {
+            appendLine("  ipv6: $TUN_IPV6")
+        }
+        appendLine("socks5:")
+        appendLine("  port: $socksPort")
+        appendLine("  address: $socksHost")
+        appendLine("  udp: 'udp'")
+        appendLine("misc:")
+        append("  log-level: warn")
+    }
 }
 
 /**
@@ -90,20 +134,29 @@ class SahlWifiFixVpnService : VpnService() {
         const val ACTION_START = "com.sahl.tools.WIFI_FIX_START"
         const val ACTION_STOP = "com.sahl.tools.WIFI_FIX_STOP"
         private const val NOTIF_ID = 42
+        private const val HANDOVER_DEBOUNCE_MS = 500L
         private const val TRANSPORT_WIFI_BIT = 1
         private const val TRANSPORT_CELL_BIT = 2
         private const val TRANSPORT_ETH_BIT = 4
     }
 
+    private data class UnderlyingNetworkState(
+        val networkHandle: Long,
+        val transportType: Int,
+        val hasGlobalIpv6: Boolean,
+    )
+
     private val stopping = AtomicBoolean(false)
     private val tunnelGeneration = AtomicLong(0L)
-    private val controlExecutor = Executors.newSingleThreadExecutor()
+    private val controlExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    @Volatile private var pendingHandoverTask: ScheduledFuture<*>? = null
     @Volatile private var tunInterface: ParcelFileDescriptor? = null
     @Volatile private var proxyThread: Thread? = null
     @Volatile private var tunnelThread: Thread? = null
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var currentUnderlyingNetwork: Network? = null
-    @Volatile private var currentTransportMask: Int = 0
+    @Volatile private var currentNetworkState: UnderlyingNetworkState? = null
+    @Volatile private var activeTunHasIpv6: Boolean = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -150,19 +203,22 @@ class SahlWifiFixVpnService : VpnService() {
         }
     }
 
-    private fun buildVpnBuilder(cfg: WifiFixConfig, mtu: Int): Builder {
+    private fun buildVpnBuilder(cfg: WifiFixConfig, mtu: Int, enableIpv6: Boolean): Builder {
         val builder = Builder()
             .setSession(getString(R.string.wf_shield_title))
             .setMtu(mtu)
             .addAddress(NetShieldTunnelConfig.TUN_IPV4, NetShieldTunnelConfig.TUN_IPV4_PREFIX)
-            .addAddress(NetShieldTunnelConfig.TUN_IPV6, NetShieldTunnelConfig.TUN_IPV6_PREFIX)
 
-        for ((addr, prefix) in NetShieldTunnelConfig.defaultRoutes()) {
+        if (enableIpv6) {
+            builder.addAddress(NetShieldTunnelConfig.TUN_IPV6, NetShieldTunnelConfig.TUN_IPV6_PREFIX)
+        }
+
+        for ((addr, prefix) in NetShieldTunnelConfig.defaultRoutes(enableIpv6)) {
             builder.addRoute(addr, prefix)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            for ((addr, prefix) in NetShieldTunnelConfig.excludedLanPrefixes()) {
+            for ((addr, prefix) in NetShieldTunnelConfig.excludedLanPrefixes(enableIpv6)) {
                 try {
                     builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix))
                 } catch (_: Throwable) {
@@ -170,7 +226,7 @@ class SahlWifiFixVpnService : VpnService() {
             }
         }
 
-        for (dns in NetShieldTunnelConfig.dnsServers(cfg.cleanDns)) {
+        for (dns in NetShieldTunnelConfig.dnsServers(cfg.cleanDns, enableIpv6)) {
             builder.addDnsServer(dns)
         }
 
@@ -194,8 +250,25 @@ class SahlWifiFixVpnService : VpnService() {
         return builder
     }
 
+    private fun findActiveNonVpnNetwork(cm: ConnectivityManager?): Network? {
+        if (cm == null) return null
+        val active = cm.activeNetwork
+        if (active != null) {
+            val caps = cm.getNetworkCapabilities(active)
+            if (caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                return active
+            }
+        }
+        return currentUnderlyingNetwork
+    }
+
     private fun startTunnel() {
         // Tear down any previous session cleanly before starting
+        pendingHandoverTask?.cancel(false)
+        pendingHandoverTask = null
         tunnelGeneration.incrementAndGet()
         tearDownNativeAndTun()
         stopping.set(false)
@@ -205,8 +278,25 @@ class SahlWifiFixVpnService : VpnService() {
         val cfg = WifiFixPrefs.load(this)
         val mtu = if (cfg.safeMtu) 1280 else 1500
 
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val activeNet = findActiveNonVpnNetwork(cm)
+        val initialCaps = activeNet?.let { cm?.getNetworkCapabilities(it) }
+        val initialLp = activeNet?.let { cm?.getLinkProperties(it) }
+        val enableIpv6 = NetShieldTunnelConfig.hasGlobalIpv6(initialLp)
+        activeTunHasIpv6 = enableIpv6
+        currentUnderlyingNetwork = activeNet
+        currentNetworkState = if (activeNet != null && initialCaps != null) {
+            UnderlyingNetworkState(
+                networkHandle = activeNet.networkHandle,
+                transportType = transportMask(initialCaps),
+                hasGlobalIpv6 = enableIpv6,
+            )
+        } else {
+            null
+        }
+
         val tun = try {
-            buildVpnBuilder(cfg, mtu).establish()
+            buildVpnBuilder(cfg, mtu, enableIpv6).establish()
         } catch (t: Throwable) {
             WifiFixRuntimeState.update(BypassState.ERROR, error = t.message ?: "Failed to establish VPN")
             refreshTile()
@@ -222,14 +312,26 @@ class SahlWifiFixVpnService : VpnService() {
         }
         tunInterface = tun
 
+        if (activeNet != null) {
+            try {
+                setUnderlyingNetworks(arrayOf(activeNet))
+            } catch (_: Throwable) {
+            }
+        }
+
         registerNetworkCallback()
-        startNativeProxyAndTunnel(cfg, mtu, tun)
+        startNativeProxyAndTunnel(cfg, mtu, tun, enableIpv6)
 
         WifiFixRuntimeState.update(BypassState.RUNNING, startedAtMs = System.currentTimeMillis(), error = null)
         refreshTile()
     }
 
-    private fun startNativeProxyAndTunnel(cfg: WifiFixConfig, mtu: Int, tun: ParcelFileDescriptor) {
+    private fun startNativeProxyAndTunnel(
+        cfg: WifiFixConfig,
+        mtu: Int,
+        tun: ParcelFileDescriptor,
+        enableIpv6: Boolean,
+    ) {
         val gen = tunnelGeneration.incrementAndGet()
 
         val proxyArgs = buildList {
@@ -252,7 +354,7 @@ class SahlWifiFixVpnService : VpnService() {
         proxyThread = pThread
         pThread.start()
 
-        val yamlConfig = NetShieldTunnelConfig.buildTunnelYaml(mtu)
+        val yamlConfig = NetShieldTunnelConfig.buildTunnelYaml(mtu = mtu, enableIpv6 = enableIpv6)
 
         val tThread = Thread({
             try {
@@ -271,17 +373,49 @@ class SahlWifiFixVpnService : VpnService() {
         tThread.start()
     }
 
-    private fun refreshTunnelForHandover() {
-        controlExecutor.execute {
-            if (stopping.get()) return@execute
-            val tun = tunInterface ?: return@execute
-            val cfg = WifiFixPrefs.load(this)
-            val mtu = if (cfg.safeMtu) 1280 else 1500
-            tunnelGeneration.incrementAndGet()
-            tearDownNativeOnly()
-            if (!stopping.get() && tunInterface === tun) {
-                startNativeProxyAndTunnel(cfg, mtu, tun)
+    private fun scheduleHandoverReload() {
+        if (stopping.get()) return
+        pendingHandoverTask?.cancel(false)
+        pendingHandoverTask = controlExecutor.schedule({
+            reloadTunnelForHandover()
+        }, HANDOVER_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+    }
+
+    private fun reloadTunnelForHandover() {
+        if (stopping.get()) return
+        val oldTun = tunInterface ?: return
+        val cfg = WifiFixPrefs.load(this)
+        val mtu = if (cfg.safeMtu) 1280 else 1500
+        val targetIpv6 = currentNetworkState?.hasGlobalIpv6 ?: activeTunHasIpv6
+
+        tunnelGeneration.incrementAndGet()
+        tearDownNativeOnly()
+        if (stopping.get()) return
+
+        val newTun = try {
+            buildVpnBuilder(cfg, mtu, targetIpv6).establish()
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (newTun != null) {
+            tunInterface = newTun
+            if (oldTun !== newTun) {
+                try {
+                    oldTun.close()
+                } catch (_: Throwable) {
+                }
             }
+            activeTunHasIpv6 = targetIpv6
+            currentUnderlyingNetwork?.let { net ->
+                try {
+                    setUnderlyingNetworks(arrayOf(net))
+                } catch (_: Throwable) {
+                }
+            }
+            startNativeProxyAndTunnel(cfg, mtu, newTun, targetIpv6)
+        } else {
+            startNativeProxyAndTunnel(cfg, mtu, oldTun, activeTunHasIpv6)
         }
     }
 
@@ -291,11 +425,18 @@ class SahlWifiFixVpnService : VpnService() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val caps = cm.getNetworkCapabilities(network) ?: return
-                handleUnderlyingNetwork(network, caps)
+                val lp = cm.getLinkProperties(network)
+                handleUnderlyingNetwork(network, caps, lp)
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                handleUnderlyingNetwork(network, networkCapabilities)
+                val lp = cm.getLinkProperties(network)
+                handleUnderlyingNetwork(network, networkCapabilities, lp)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val caps = cm.getNetworkCapabilities(network) ?: return
+                handleUnderlyingNetwork(network, caps, linkProperties)
             }
 
             override fun onLost(network: Network) {
@@ -320,16 +461,24 @@ class SahlWifiFixVpnService : VpnService() {
         val cb = networkCallback ?: return
         networkCallback = null
         currentUnderlyingNetwork = null
-        currentTransportMask = 0
+        currentNetworkState = null
         try {
             getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
         } catch (_: Throwable) {
         }
     }
 
-    private fun handleUnderlyingNetwork(network: Network, caps: NetworkCapabilities) {
+    private fun handleUnderlyingNetwork(
+        network: Network,
+        caps: NetworkCapabilities,
+        linkProperties: LinkProperties?,
+    ) {
         if (stopping.get()) return
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        ) {
+            return
+        }
 
         val prevNet = currentUnderlyingNetwork
         if (network != prevNet) {
@@ -340,13 +489,29 @@ class SahlWifiFixVpnService : VpnService() {
             }
         }
 
-        val newMask = transportMask(caps)
-        val prevMask = currentTransportMask
-        if (newMask != 0) {
-            currentTransportMask = newMask
-            if (prevMask != 0 && prevMask != newMask) {
-                refreshTunnelForHandover()
-            }
+        val prevState = currentNetworkState
+        val rawTransport = transportMask(caps)
+        val newTransport = if (rawTransport != 0) rawTransport else (prevState?.transportType ?: 0)
+        val newHasIpv6 = NetShieldTunnelConfig.hasGlobalIpv6(linkProperties)
+
+        val transportChanged = prevState != null &&
+            newTransport != 0 &&
+            prevState.transportType != 0 &&
+            newTransport != prevState.transportType
+        val ipv6Flipped = if (prevState != null) {
+            newHasIpv6 != prevState.hasGlobalIpv6
+        } else {
+            newHasIpv6 != activeTunHasIpv6
+        }
+
+        currentNetworkState = UnderlyingNetworkState(
+            networkHandle = network.networkHandle,
+            transportType = newTransport,
+            hasGlobalIpv6 = newHasIpv6,
+        )
+
+        if (transportChanged || ipv6Flipped) {
+            scheduleHandoverReload()
         }
     }
 
@@ -375,6 +540,8 @@ class SahlWifiFixVpnService : VpnService() {
 
     private fun stopAll(userInitiated: Boolean) {
         if (!stopping.compareAndSet(false, true)) return
+        pendingHandoverTask?.cancel(false)
+        pendingHandoverTask = null
         tunnelGeneration.incrementAndGet()
         unregisterNetworkCallback()
         WifiFixRuntimeState.update(BypassState.STOPPING, error = null)

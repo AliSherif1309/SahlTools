@@ -78,6 +78,8 @@ class NetworkDiagnosticActivity : Activity() {
 
     private val cardViews = LinkedHashMap<CheckKind, CheckCardViews>()
     private var lastReportText: String = ""
+    private var lastOrderedResults: List<DiagnosticCheckResult> = emptyList()
+    private var lastVerdict: DiagnosticVerdict? = null
     private var pendingRecommendedConfig: WifiFixConfig? = null
     private var currentConfig: WifiFixConfig = WifiFixConfig()
     private var syncingShieldUi = false
@@ -122,6 +124,7 @@ class NetworkDiagnosticActivity : Activity() {
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = rounded(R.color.gold, 16)
             setOnClickListener {
+                if (!isEnabled) return@setOnClickListener
                 val rec = pendingRecommendedConfig ?: return@setOnClickListener
                 currentConfig = rec
                 WifiFixPrefs.save(this@NetworkDiagnosticActivity, rec)
@@ -303,6 +306,7 @@ class NetworkDiagnosticActivity : Activity() {
         currentConfig = updated
         WifiFixPrefs.save(this, updated)
         syncShieldConfigUi()
+        renderVerdictBanner()
         val st = WifiFixRuntimeState.status.value
         if (st == BypassState.RUNNING) {
             requestStartVpn()
@@ -341,6 +345,7 @@ class NetworkDiagnosticActivity : Activity() {
                 syncingShieldUi = true
                 shieldMasterSwitch.isChecked = (st == BypassState.RUNNING || st == BypassState.STARTING)
                 syncingShieldUi = false
+                renderVerdictBanner()
 
                 timerJob?.cancel()
                 when (st) {
@@ -513,6 +518,8 @@ class NetworkDiagnosticActivity : Activity() {
         verdictBanner.visibility = View.GONE
         applyFixBtn.visibility = View.GONE
         pendingRecommendedConfig = null
+        lastOrderedResults = emptyList()
+        lastVerdict = null
         lastReportText = ""
         runButton.isEnabled = false
         runButton.alpha = 0.55f
@@ -561,14 +568,44 @@ class NetworkDiagnosticActivity : Activity() {
 
         progress.verdict?.let { verdict ->
             val orderedResults = CheckKind.entries.mapNotNull { progress.results[it] }
+            lastOrderedResults = orderedResults
+            lastVerdict = verdict
             lastReportText = NetworkDiagnosticEngine.formatReport(
                 progress.targetDomain,
                 orderedResults,
                 verdict,
             )
-            pendingRecommendedConfig = NetworkDiagnosticEngine.recommendWifiFix(orderedResults, currentConfig)
-            applyFixBtn.visibility = if (pendingRecommendedConfig != null) View.VISIBLE else View.GONE
+            renderVerdictBanner()
+        }
+    }
 
+    private fun renderVerdictBanner() {
+        val verdict = lastVerdict ?: return
+        pendingRecommendedConfig = NetworkDiagnosticEngine.recommendWifiFix(lastOrderedResults, currentConfig)
+        val mitigated = NetworkDiagnosticEngine.isRecommendedFixSatisfied(
+            report = lastOrderedResults,
+            bypassState = WifiFixRuntimeState.status.value,
+            currentConfig = currentConfig,
+        )
+
+        if (mitigated) {
+            verdictTitle.text = getString(R.string.wf_mitigated_title)
+            verdictAdvice.text = getString(R.string.wf_mitigated_advice, verdict.title)
+            verdictBanner.background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(getColor(R.color.emerald))
+            }
+            applyFixBtn.visibility = View.VISIBLE
+            applyFixBtn.text = getString(R.string.wf_fix_active)
+            applyFixBtn.isEnabled = false
+            applyFixBtn.alpha = 0.75f
+            applyFixBtn.setTextColor(getColor(R.color.card))
+            applyFixBtn.background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(0x33FFFFFF)
+                setStroke(dp(1), 0x88FFFFFF.toInt())
+            }
+        } else {
             verdictTitle.text = verdict.title
             verdictAdvice.text = verdict.advice
             val bgColor = when (verdict.level) {
@@ -580,8 +617,18 @@ class NetworkDiagnosticActivity : Activity() {
                 cornerRadius = dp(20).toFloat()
                 setColor(bgColor)
             }
-            verdictBanner.visibility = View.VISIBLE
+            if (pendingRecommendedConfig != null) {
+                applyFixBtn.visibility = View.VISIBLE
+                applyFixBtn.text = getString(R.string.wf_apply_fix)
+                applyFixBtn.isEnabled = true
+                applyFixBtn.alpha = 1f
+                applyFixBtn.setTextColor(getColor(R.color.emerald_dark))
+                applyFixBtn.background = rounded(R.color.gold, 16)
+            } else {
+                applyFixBtn.visibility = View.GONE
+            }
         }
+        verdictBanner.visibility = View.VISIBLE
     }
 
     private fun applyStatusStyle(views: CheckCardViews, status: CheckStatus) {
