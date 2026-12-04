@@ -458,6 +458,8 @@ class MainActivity : Activity() {
             R.string.open to { startActivity(Intent(this, WifiPassActivity::class.java)) })
         add(R.string.speed_t, R.string.speed_d, R.drawable.ic_speed,
             R.string.open to { startActivity(Intent(this, SpeedActivity::class.java)) })
+        add(R.string.net_diag_t, R.string.net_diag_d, R.drawable.ic_wifi,
+            R.string.open to { startActivity(Intent(this, NetworkDiagnosticActivity::class.java)) })
         add(R.string.data_t, R.string.data_d, R.drawable.ic_data,
             R.string.open to { startActivity(Intent(this, DataActivity::class.java)) })
         currentTitle = "🖼  " + getString(R.string.sec_files)

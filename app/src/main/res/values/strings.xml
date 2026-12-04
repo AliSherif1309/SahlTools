@@ -654,4 +654,23 @@ Password: %2$s</string>
     <string name="map_change_match">Change match</string>
     <string name="map_choose_match">Choose matching place</string>
     <string name="map_use_name_only">Use name only</string>
+    <string name="net_diag_t">Network Diagnostic</string>
+    <string name="net_diag_d">Checks hotel/public Wi-Fi for captive portals, DNS tampering, TLS/SNI DPI blocking, and UDP/QUIC filtering.</string>
+    <string name="net_diag_target_label">Target domain (optional, defaults to youtube.com)</string>
+    <string name="net_diag_run">Run Wi-Fi Check</string>
+    <string name="net_diag_running">Checking…</string>
+    <string name="net_diag_copy">Copy Report</string>
+    <string name="net_diag_step_fmt">Running: %1$s…</string>
+    <string name="net_diag_waiting">Waiting to run</string>
+    <string name="net_diag_pending">Pending</string>
+    <string name="net_diag_checking">Checking</string>
+    <string name="net_diag_pass">Pass</string>
+    <string name="net_diag_warn">Warning</string>
+    <string name="net_diag_blocked">Blocked</string>
+    <string name="net_diag_tap_details">Tap to view raw details</string>
+    <string name="net_diag_hide_details">Tap to hide raw details</string>
+    <string name="net_diag_chk_captive">Connectivity &amp; Captive Portal</string>
+    <string name="net_diag_chk_dns">DNS Integrity (System vs DoH)</string>
+    <string name="net_diag_chk_tls">TLS / SNI DPI</string>
+    <string name="net_diag_chk_udp">UDP / QUIC Reachability</string>
 </resources>
