@@ -58,6 +58,7 @@ class NetworkDiagnosticActivity : Activity() {
     private lateinit var swSafeMtu: Switch
     private lateinit var swDpiBypass: Switch
     private lateinit var dpiPresetBtn: TextView
+    private lateinit var dnsModeBtn: TextView
     private lateinit var splitModeBtn: TextView
     private lateinit var splitAppsBtn: TextView
 
@@ -252,6 +253,13 @@ class NetworkDiagnosticActivity : Activity() {
 
         swBlockQuic = toggleRow(R.string.wf_fix_quic) { updateConfig(currentConfig.copy(blockQuic = it)) }
         swCleanDns = toggleRow(R.string.wf_fix_dns) { updateConfig(currentConfig.copy(cleanDns = it)) }
+        dnsModeBtn = label("", 12.5f, R.color.emerald, true).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = rounded(R.color.tonal, 12)
+            visibility = View.GONE
+            setOnClickListener { showDnsPickerDialog() }
+        }
+        c.addView(dnsModeBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2); bottomMargin = dp(4) })
         swSafeMtu = toggleRow(R.string.wf_fix_mtu) { updateConfig(currentConfig.copy(safeMtu = it)) }
         swDpiBypass = toggleRow(R.string.wf_fix_dpi) { updateConfig(currentConfig.copy(dpiBypass = it)) }
 
@@ -319,6 +327,9 @@ class NetworkDiagnosticActivity : Activity() {
         swCleanDns.isChecked = currentConfig.cleanDns
         swSafeMtu.isChecked = currentConfig.safeMtu
         swDpiBypass.isChecked = currentConfig.dpiBypass
+
+        dnsModeBtn.visibility = if (currentConfig.cleanDns) View.VISIBLE else View.GONE
+        dnsModeBtn.text = dnsModeLabel()
 
         dpiPresetBtn.visibility = if (currentConfig.dpiBypass) View.VISIBLE else View.GONE
         dpiPresetBtn.text = getString(
@@ -420,6 +431,63 @@ class NetworkDiagnosticActivity : Activity() {
                 Toast.makeText(this, R.string.wf_vpn_denied, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun dnsPresetName(p: DnsPreset): String = getString(
+        when (p) {
+            DnsPreset.AUTO_FASTEST -> R.string.wf_dns_opt_auto
+            DnsPreset.ADGUARD_ADBLOCK -> R.string.wf_dns_opt_adguard
+            DnsPreset.CLOUDFLARE -> R.string.wf_dns_opt_cloudflare
+            DnsPreset.GOOGLE -> R.string.wf_dns_opt_google
+            DnsPreset.QUAD9 -> R.string.wf_dns_opt_quad9
+        }
+    )
+
+    private fun dnsModeLabel(): String {
+        val p = currentConfig.dnsPreset
+        if (p != DnsPreset.AUTO_FASTEST) return getString(R.string.wf_dns_fixed, dnsPresetName(p))
+        val r = WifiFixPrefs.loadAutoDns(this) ?: return getString(R.string.wf_dns_auto_pending)
+        return getString(R.string.wf_dns_auto, dnsPresetName(r.preset), r.latencyMs.coerceAtLeast(0))
+    }
+
+    private fun retestDns() {
+        dnsModeBtn.text = getString(R.string.wf_dns_auto_pending)
+        scope.launch {
+            val r = engine.benchmarkFastestDns()
+            WifiFixPrefs.saveAutoDns(this@NetworkDiagnosticActivity, r)
+            syncShieldConfigUi()
+            if (WifiFixRuntimeState.status.value == BypassState.RUNNING && currentConfig.dnsPreset == DnsPreset.AUTO_FASTEST) {
+                requestStartVpn()
+            }
+        }
+    }
+
+    private fun showDnsPickerDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var dlg: android.app.Dialog? = null
+        fun row(text: String, onTap: () -> Unit) {
+            box.addView(
+                label(text, 15f, R.color.text, false).apply {
+                    setPadding(dp(8), dp(12), dp(8), dp(12))
+                    setOnClickListener { dlg?.dismiss(); onTap() }
+                }
+            )
+        }
+        for (p in DnsPreset.entries) {
+            val mark = if (p == currentConfig.dnsPreset) "✓ " else ""
+            row(mark + dnsPresetName(p)) { updateConfig(currentConfig.copy(dnsPreset = p)) }
+        }
+        row(getString(R.string.wf_dns_retest)) {
+            if (currentConfig.dnsPreset != DnsPreset.AUTO_FASTEST) {
+                updateConfig(currentConfig.copy(dnsPreset = DnsPreset.AUTO_FASTEST))
+            }
+            retestDns()
+        }
+        dlg = sahlDialog(
+            getString(R.string.wf_dns_title),
+            box,
+            getString(android.R.string.cancel) to { d -> d.dismiss() },
+        )
     }
 
     private fun showSplitAppsDialog() {

@@ -679,6 +679,16 @@ Password: %2$s</string>
     <string name="wf_apply_fix">Apply Recommended Fix</string>
     <string name="wf_fix_quic">Block QUIC (Force TCP / Kill UDP 443)</string>
     <string name="wf_fix_dns">Clean DNS (1.1.1.1 / 8.8.8.8)</string>
+    <string name="wf_dns_auto">DNS: Auto (%1$s · %2$d ms)</string>
+    <string name="wf_dns_auto_pending">DNS: Auto (testing…)</string>
+    <string name="wf_dns_fixed">DNS: %1$s</string>
+    <string name="wf_dns_title">DNS mode</string>
+    <string name="wf_dns_retest">Re-test Speed</string>
+    <string name="wf_dns_opt_auto">Auto (fastest)</string>
+    <string name="wf_dns_opt_adguard">AdGuard (Ad-Block)</string>
+    <string name="wf_dns_opt_cloudflare">Cloudflare</string>
+    <string name="wf_dns_opt_google">Google</string>
+    <string name="wf_dns_opt_quad9">Quad9</string>
     <string name="wf_fix_mtu">Safe MTU (1280)</string>
     <string name="wf_fix_dpi">DPI Bypass (TLS/SNI Split)</string>
     <string name="wf_preset_std">Preset: Standard</string>

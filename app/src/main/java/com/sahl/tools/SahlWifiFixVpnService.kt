@@ -97,8 +97,12 @@ object NetShieldTunnelConfig {
         }
     }
 
-    fun dnsServers(cleanDns: Boolean, enableIpv6: Boolean = true): List<String> = when {
+    fun dnsServers(cleanDns: Boolean, enableIpv6: Boolean = true, preset: DnsPreset? = null): List<String> = when {
         !cleanDns -> emptyList()
+        preset != null -> {
+            val p = DnsPreset.resolve(preset, null)
+            if (enableIpv6) p.v4 + p.v6 else p.v4
+        }
         enableIpv6 -> DNS_SERVERS_V4 + DNS_SERVERS_V6
         else -> DNS_SERVERS_V4
     }
@@ -203,6 +207,30 @@ class SahlWifiFixVpnService : VpnService() {
         }
     }
 
+    /** Concrete DNS preset for [cfg]; Auto uses the cached probe result (refreshed in [resolveAutoDns]). */
+    private fun effectiveDnsPreset(cfg: WifiFixConfig): DnsPreset {
+        val cached = if (cfg.dnsPreset == DnsPreset.AUTO_FASTEST) WifiFixPrefs.loadAutoDns(this)?.preset else null
+        return DnsPreset.resolve(cfg.dnsPreset, cached)
+    }
+
+    /** Runs the fastest-DNS probe off the main thread when Auto is selected and the cache is stale. */
+    private fun resolveAutoDns(cfg: WifiFixConfig) {
+        if (!cfg.cleanDns || cfg.dnsPreset != DnsPreset.AUTO_FASTEST) return
+        if (WifiFixPrefs.loadAutoDns(this, WifiFixPrefs.AUTO_DNS_TTL_MS) != null) return
+        val t = Thread {
+            try {
+                val r = kotlinx.coroutines.runBlocking { NetworkDiagnosticEngine().benchmarkFastestDns() }
+                WifiFixPrefs.saveAutoDns(this, r)
+            } catch (_: Throwable) {
+            }
+        }
+        t.start()
+        try {
+            t.join(NetworkDiagnosticEngine.DNS_BENCHMARK_TIMEOUT_MS + 500L)
+        } catch (_: InterruptedException) {
+        }
+    }
+
     private fun buildVpnBuilder(cfg: WifiFixConfig, mtu: Int, enableIpv6: Boolean): Builder {
         val builder = Builder()
             .setSession(getString(R.string.wf_shield_title))
@@ -226,7 +254,7 @@ class SahlWifiFixVpnService : VpnService() {
             }
         }
 
-        for (dns in NetShieldTunnelConfig.dnsServers(cfg.cleanDns, enableIpv6)) {
+        for (dns in NetShieldTunnelConfig.dnsServers(cfg.cleanDns, enableIpv6, effectiveDnsPreset(cfg))) {
             builder.addDnsServer(dns)
         }
 
@@ -277,6 +305,7 @@ class SahlWifiFixVpnService : VpnService() {
 
         val cfg = WifiFixPrefs.load(this)
         val mtu = if (cfg.safeMtu) 1280 else 1500
+        resolveAutoDns(cfg)
 
         val cm = getSystemService(ConnectivityManager::class.java)
         val activeNet = findActiveNonVpnNetwork(cm)

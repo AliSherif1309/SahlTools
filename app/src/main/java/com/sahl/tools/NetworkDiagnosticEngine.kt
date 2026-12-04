@@ -117,6 +117,17 @@ class NetworkDiagnosticEngine(
         const val TAG_UDP_BLOCKED = "udp_blocked"
         const val TAG_QUIC_TIMEOUT = "quic_timeout"
 
+        const val DNS_BENCHMARK_TIMEOUT_MS = 1500
+        val BENCHMARK_CANDIDATES = listOf(DnsPreset.CLOUDFLARE, DnsPreset.GOOGLE, DnsPreset.QUAD9)
+
+        /** Picks the lowest-latency reachable preset (null latency = unreachable); falls back to Cloudflare. */
+        fun pickFastestDns(latencies: Map<DnsPreset, Long?>): DnsBenchmarkResult {
+            val best = latencies.entries
+                .filter { it.key in BENCHMARK_CANDIDATES && it.value != null }
+                .minByOrNull { it.value!! }
+            return if (best != null) DnsBenchmarkResult(best.key, best.value!!) else DnsBenchmarkResult(DnsPreset.CLOUDFLARE, -1L)
+        }
+
         fun sanitizeDomain(raw: String?): String {
             val cleaned = raw.orEmpty()
                 .trim()
@@ -1055,6 +1066,31 @@ class NetworkDiagnosticEngine(
             rawDetails = details.toString().trim(),
             tags = tags,
         )
+    }
+
+    /**
+     * Lightweight concurrent UDP/53 probe of Cloudflare, Google and Quad9 (1500 ms timeout each).
+     * Returns the fastest reachable preset and its latency; falls back to [DnsPreset.CLOUDFLARE].
+     */
+    suspend fun benchmarkFastestDns(
+        domain: String = DEFAULT_DOMAIN,
+        probe: (serverIp: String, timeoutMs: Int) -> Unit = { ip, t -> probeUdpDns(ip, 53, domain, t) },
+    ): DnsBenchmarkResult = withContext(Dispatchers.IO) {
+        val results = BENCHMARK_CANDIDATES.map { preset ->
+            async {
+                val start = System.nanoTime()
+                val ok = try {
+                    probe(preset.v4.first(), DNS_BENCHMARK_TIMEOUT_MS)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
+                }
+                preset to (if (ok) (System.nanoTime() - start) / 1_000_000L else null)
+            }
+        }.awaitAll().toMap()
+        pickFastestDns(results)
     }
 
     private fun probeUdpDns(serverIp: String, port: Int, domain: String, timeoutMs: Int) {
