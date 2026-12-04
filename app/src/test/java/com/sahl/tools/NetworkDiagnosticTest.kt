@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.Inet6Address
+import java.net.InetAddress
 
 class NetworkDiagnosticTest {
 
@@ -362,6 +364,107 @@ class NetworkDiagnosticTest {
         assertFalse(excludedAddrs.contains(NetShieldTunnelConfig.TUN_IPV4))
         assertFalse(excludedAddrs.contains(NetShieldTunnelConfig.TUN_IPV6))
         assertFalse(excludedAddrs.any { it.startsWith("10.") })
+    }
+
+    @Test
+    fun hasGlobalIpv6RejectsLoopbackLinkLocalUlaAndMissingDefaultRoute() {
+        val loopback = InetAddress.getByName("::1") as Inet6Address
+        val linkLocal = InetAddress.getByName("fe80::1") as Inet6Address
+        val ulaFc = InetAddress.getByName("fc00::1") as Inet6Address
+        val ulaFd = InetAddress.getByName("fd12:3456:789a::1") as Inet6Address
+        val globalV6 = InetAddress.getByName("2001:4860:4860::8888") as Inet6Address
+        val ipv4 = InetAddress.getByName("192.168.1.10")
+
+        assertFalse(NetShieldTunnelConfig.isGlobalRoutableIpv6(loopback))
+        assertFalse(NetShieldTunnelConfig.isGlobalRoutableIpv6(linkLocal))
+        assertFalse(NetShieldTunnelConfig.isGlobalRoutableIpv6(ulaFc))
+        assertFalse(NetShieldTunnelConfig.isGlobalRoutableIpv6(ulaFd))
+        assertTrue(NetShieldTunnelConfig.isGlobalRoutableIpv6(globalV6))
+
+        assertFalse(NetShieldTunnelConfig.hasGlobalIpv6(null))
+        assertFalse(NetShieldTunnelConfig.hasGlobalIpv6(listOf(ipv4), hasDefaultIpv6Route = true))
+        assertFalse(NetShieldTunnelConfig.hasGlobalIpv6(listOf(linkLocal, ulaFd), hasDefaultIpv6Route = true))
+        assertFalse(NetShieldTunnelConfig.hasGlobalIpv6(listOf(globalV6), hasDefaultIpv6Route = false))
+        assertTrue(NetShieldTunnelConfig.hasGlobalIpv6(listOf(ipv4, linkLocal, globalV6), hasDefaultIpv6Route = true))
+    }
+
+    @Test
+    fun netShieldIpv4OnlyConfigOmitsIpv6RoutesDnsAndYaml() {
+        assertEquals(listOf("0.0.0.0" to 0), NetShieldTunnelConfig.defaultRoutes(enableIpv6 = false))
+        assertEquals(listOf("1.1.1.1", "8.8.8.8"), NetShieldTunnelConfig.dnsServers(cleanDns = true, enableIpv6 = false))
+        assertFalse(NetShieldTunnelConfig.excludedLanPrefixes(enableIpv6 = false).any { it.first == "fe80::" })
+
+        val yamlV4 = NetShieldTunnelConfig.buildTunnelYaml(mtu = 1280, enableIpv6 = false)
+        assertTrue(yamlV4.contains("ipv4: 198.18.0.1"))
+        assertFalse(yamlV4.contains("ipv6:"))
+    }
+
+    @Test
+    fun isRecommendedFixSatisfiedChecksActiveStateAndRequiredToggles() {
+        val quicWarnReport = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            pass(CheckKind.DNS_INTEGRITY),
+            pass(CheckKind.TLS_SNI_DPI),
+            DiagnosticCheckResult(CheckKind.UDP_QUIC, CheckStatus.WARNING, 2000, "QUIC timed out"),
+        )
+        val quicOnlyConfig = WifiFixConfig(
+            blockQuic = true,
+            safeMtu = true,
+            cleanDns = false,
+            dpiBypass = false,
+        )
+
+        assertFalse(NetworkDiagnosticEngine.isRecommendedFixSatisfied(quicWarnReport, BypassState.IDLE, quicOnlyConfig))
+        assertFalse(NetworkDiagnosticEngine.isRecommendedFixSatisfied(quicWarnReport, BypassState.STARTING, quicOnlyConfig))
+        assertFalse(NetworkDiagnosticEngine.isRecommendedFixSatisfied(quicWarnReport, BypassState.ERROR, quicOnlyConfig))
+        assertTrue(NetworkDiagnosticEngine.isRecommendedFixSatisfied(quicWarnReport, BypassState.RUNNING, quicOnlyConfig))
+
+        // Disabling a required toggle (blockQuic or safeMtu) invalidates satisfaction immediately
+        assertFalse(
+            NetworkDiagnosticEngine.isRecommendedFixSatisfied(
+                quicWarnReport,
+                BypassState.RUNNING,
+                quicOnlyConfig.copy(blockQuic = false),
+            )
+        )
+        assertFalse(
+            NetworkDiagnosticEngine.isRecommendedFixSatisfied(
+                quicWarnReport,
+                BypassState.RUNNING,
+                quicOnlyConfig.copy(safeMtu = false),
+            )
+        )
+
+        // Multi-issue report requires all corresponding toggles
+        val dnsAndTlsReport = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            DiagnosticCheckResult(CheckKind.DNS_INTEGRITY, CheckStatus.BLOCKED, 30, "DNS blocked"),
+            DiagnosticCheckResult(CheckKind.TLS_SNI_DPI, CheckStatus.BLOCKED, 80, "Reset"),
+            pass(CheckKind.UDP_QUIC),
+        )
+        assertFalse(
+            NetworkDiagnosticEngine.isRecommendedFixSatisfied(
+                dnsAndTlsReport,
+                BypassState.RUNNING,
+                WifiFixConfig(cleanDns = true, dpiBypass = false),
+            )
+        )
+        assertTrue(
+            NetworkDiagnosticEngine.isRecommendedFixSatisfied(
+                dnsAndTlsReport,
+                BypassState.RUNNING,
+                WifiFixConfig(cleanDns = true, dpiBypass = true),
+            )
+        )
+
+        // All-PASS report has no recommended fix to mitigate
+        val allPassReport = listOf(
+            pass(CheckKind.CAPTIVE_PORTAL),
+            pass(CheckKind.DNS_INTEGRITY),
+            pass(CheckKind.TLS_SNI_DPI),
+            pass(CheckKind.UDP_QUIC),
+        )
+        assertFalse(NetworkDiagnosticEngine.isRecommendedFixSatisfied(allPassReport, BypassState.RUNNING, WifiFixConfig()))
     }
 
     private fun pass(kind: CheckKind) = DiagnosticCheckResult(

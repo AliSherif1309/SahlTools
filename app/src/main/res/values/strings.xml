@@ -695,4 +695,7 @@ Password: %2$s</string>
     <string name="wf_state_active_short">Active</string>
     <string name="wf_state_error">Error: %1$s</string>
     <string name="wf_vpn_denied">VPN permission was not granted</string>
+    <string name="wf_mitigated_title">Mitigated by Net Shield</string>
+    <string name="wf_mitigated_advice">Raw network check found "%1$s", which Net Shield is currently handling.</string>
+    <string name="wf_fix_active">Fix Active</string>
 </resources>

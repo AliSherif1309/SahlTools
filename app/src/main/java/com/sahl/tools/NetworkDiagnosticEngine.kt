@@ -306,6 +306,28 @@ class NetworkDiagnosticEngine(
         }
 
         /**
+         * Returns true when Net Shield is actively running AND every fix recommended
+         * by [report] is enabled in [currentConfig].
+         */
+        fun isRecommendedFixSatisfied(
+            report: List<DiagnosticCheckResult>,
+            bypassState: BypassState,
+            currentConfig: WifiFixConfig,
+        ): Boolean {
+            if (bypassState != BypassState.RUNNING) return false
+            val byKind = report.associateBy { it.kind }
+            val udpBad = byKind[CheckKind.UDP_QUIC]?.status in setOf(CheckStatus.WARNING, CheckStatus.BLOCKED)
+            val dnsBad = byKind[CheckKind.DNS_INTEGRITY]?.status in setOf(CheckStatus.WARNING, CheckStatus.BLOCKED)
+            val tlsBad = byKind[CheckKind.TLS_SNI_DPI]?.status in setOf(CheckStatus.WARNING, CheckStatus.BLOCKED)
+
+            if (!udpBad && !dnsBad && !tlsBad) return false
+            if (udpBad && (!currentConfig.blockQuic || !currentConfig.safeMtu)) return false
+            if (dnsBad && !currentConfig.cleanDns) return false
+            if (tlsBad && !currentConfig.dpiBypass) return false
+            return true
+        }
+
+        /**
          * Maps the 4 diagnostic check results into a concise, actionable verdict.
          */
         fun generateVerdict(results: List<DiagnosticCheckResult>): DiagnosticVerdict {
