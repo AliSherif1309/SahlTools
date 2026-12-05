@@ -26,7 +26,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PersistableBundle
-import android.os.Process
 import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -280,7 +279,7 @@ object Freezer {
             .invoke(null, binder)
             ?: throw IllegalStateException("IPackageManager.Stub.asInterface returned null")
 
-        val userId = Process.myUid() / 100000
+        val userId = android.os.Process.myUid() / 100000
         val callingPackage = if (Shizuku.getUid() == 0) "android" else "com.android.shell"
         val dialogInfoClass = Class.forName("android.content.pm.SuspendDialogInfo")
         val dialogInfo = if (suspended) buildSuspendDialogInfo() else null
