@@ -436,6 +436,7 @@ class SahlWifiFixVpnService : VpnService() {
     }
 
     private fun startTunnel() {
+        SahlNotif.cancelWifiShieldPrompt(this)
         // Tear down any previous session cleanly before starting
         pendingHandoverTask?.cancel(false)
         pendingHandoverTask = null

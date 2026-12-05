@@ -742,4 +742,18 @@ Password: %2$s</string>
     <string name="wf_verify_dns_system">DNS: System</string>
     <string name="wf_verify_quic_on">QUIC Block: Active (%1$d)</string>
     <string name="wf_verify_quic_off">QUIC Block: Off (%1$d)</string>
+    <string name="wf_notify_wifi_connect">Notify on Wi-Fi connect</string>
+    <string name="wf_trusted_wifi">Trusted Wi-Fi</string>
+    <string name="wf_trusted_wifi_count">Trusted Wi-Fi (%1$d)</string>
+    <string name="wf_trusted_wifi_empty">No trusted Wi-Fi networks yet.</string>
+    <string name="wf_trusted_wifi_snoozed">Unknown Wi-Fi prompts are snoozed for 24h.</string>
+    <string name="wf_trusted_wifi_remove_hint">Tap a network to remove it from trusted Wi-Fi.</string>
+    <string name="wf_trusted_wifi_clear_all">Clear all</string>
+    <string name="wf_trusted_wifi_cleared">Trusted Wi-Fi list cleared</string>
+    <string name="wf_prompt_channel">Net Shield Wi-Fi Prompt</string>
+    <string name="wf_prompt_title">Connected to Wi-Fi — Enable Net Shield?</string>
+    <string name="wf_prompt_text_ssid">Network: %1$s</string>
+    <string name="wf_prompt_text_generic">Tap Turn On to protect this Wi-Fi connection.</string>
+    <string name="wf_prompt_action_turn_on">Turn On</string>
+    <string name="wf_prompt_action_trust">Trust Wi-Fi</string>
 </resources>

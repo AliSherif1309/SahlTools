@@ -1,11 +1,13 @@
 package com.sahl.tools
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -49,6 +51,7 @@ class NetworkDiagnosticActivity : Activity() {
     companion object {
         const val EXTRA_AUTO_START_VPN = "auto_start_vpn"
         private const val REQ_VPN_CONSENT = 4201
+        private const val REQ_POST_NOTIF = 4202
         private const val LIVE_APPLY_DEBOUNCE_MS = 350L
     }
 
@@ -82,6 +85,8 @@ class NetworkDiagnosticActivity : Activity() {
     private lateinit var splitAppsBtn: TextView
     private lateinit var excludePushRow: LinearLayout
     private lateinit var swExcludePush: Switch
+    private lateinit var swNotifyWifiConnect: Switch
+    private lateinit var trustedWifiBtn: TextView
     private lateinit var verifyShieldBtn: TextView
     private lateinit var verifyPillsRow: LinearLayout
 
@@ -231,7 +236,12 @@ class NetworkDiagnosticActivity : Activity() {
         syncShieldConfigUi()
         observeShieldState()
 
+        if (WifiFixPrefs.isNotifyOnWifiConnect(this)) {
+            WifiShieldPromptReceiver.syncCallback(this)
+        }
+
         if (intent?.getBooleanExtra(EXTRA_AUTO_START_VPN, false) == true) {
+            SahlNotif.cancelWifiShieldPrompt(this)
             requestStartVpn()
         }
     }
@@ -381,6 +391,24 @@ class NetworkDiagnosticActivity : Activity() {
         excludePushRow = pushRow
         swExcludePush = pushSwitch
 
+        swNotifyWifiConnect = toggleRow(R.string.wf_notify_wifi_connect) { enabled ->
+            WifiFixPrefs.setNotifyOnWifiConnect(this, enabled)
+            WifiShieldPromptReceiver.syncCallback(this)
+            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIF)
+            }
+            syncWifiPromptUi()
+        }.second
+
+        trustedWifiBtn = label("", 12.5f, R.color.emerald, true).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = rounded(R.color.tonal, 12)
+            setOnClickListener { showTrustedWifiDialog() }
+        }
+        c.addView(trustedWifiBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2); bottomMargin = dp(4) })
+
         c.addView(
             sahlButton(getString(R.string.add_tile)) {
                 addQuickTile(WifiFixTile::class.java, R.string.wf_shield_title, R.drawable.ic_wifi)
@@ -413,6 +441,7 @@ class NetworkDiagnosticActivity : Activity() {
         swSafeMtu.isChecked = currentConfig.safeMtu
         swDpiBypass.isChecked = currentConfig.dpiBypass
         swExcludePush.isChecked = currentConfig.excludePushApps
+        swNotifyWifiConnect.isChecked = WifiFixPrefs.isNotifyOnWifiConnect(this)
 
         for ((preset, chip) in presetChips) {
             val matched = preset.matches(currentConfig)
@@ -441,6 +470,19 @@ class NetworkDiagnosticActivity : Activity() {
         splitAppsBtn.visibility = if (isSelectedMode) View.VISIBLE else View.GONE
         excludePushRow.visibility = if (isSelectedMode) View.GONE else View.VISIBLE
         syncingShieldUi = false
+        syncWifiPromptUi()
+    }
+
+    private fun syncWifiPromptUi() {
+        val enabled = WifiFixPrefs.isNotifyOnWifiConnect(this)
+        val trusted = WifiFixPrefs.loadTrustedWifiSsids(this)
+        val snoozed = WifiFixPrefs.loadWifiPromptSnoozeUntil(this) > System.currentTimeMillis()
+        trustedWifiBtn.visibility = if (enabled || trusted.isNotEmpty() || snoozed) View.VISIBLE else View.GONE
+        trustedWifiBtn.text = if (trusted.isNotEmpty()) {
+            getString(R.string.wf_trusted_wifi_count, trusted.size)
+        } else {
+            getString(R.string.wf_trusted_wifi)
+        }
     }
 
     private fun observeShieldState() {
@@ -498,6 +540,7 @@ class NetworkDiagnosticActivity : Activity() {
     override fun onStart() {
         super.onStart()
         isForeground = true
+        syncWifiPromptUi()
         startForegroundPollingIfRunning()
     }
 
@@ -822,6 +865,65 @@ class NetworkDiagnosticActivity : Activity() {
                 d.dismiss()
             },
         )
+    }
+
+    private fun showTrustedWifiDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var dlg: android.app.AlertDialog? = null
+
+        fun populate() {
+            box.removeAllViews()
+            val trusted = WifiFixPrefs.loadTrustedWifiSsids(this).sorted()
+            val snoozed = WifiFixPrefs.loadWifiPromptSnoozeUntil(this) > System.currentTimeMillis()
+            if (trusted.isEmpty() && !snoozed) {
+                box.addView(label(getString(R.string.wf_trusted_wifi_empty), 14f, R.color.sub).apply {
+                    setPadding(0, dp(4), 0, dp(8))
+                })
+                return
+            }
+            if (snoozed) {
+                box.addView(label(getString(R.string.wf_trusted_wifi_snoozed), 13f, R.color.sub).apply {
+                    setPadding(0, dp(2), 0, dp(8))
+                })
+            }
+            if (trusted.isNotEmpty()) {
+                box.addView(label(getString(R.string.wf_trusted_wifi_remove_hint), 12.5f, R.color.sub).apply {
+                    setPadding(0, 0, 0, dp(6))
+                })
+                for (ssid in trusted) {
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(8), dp(10), dp(8), dp(10))
+                        setOnClickListener {
+                            WifiFixPrefs.removeTrustedWifiSsid(this@NetworkDiagnosticActivity, ssid)
+                            syncWifiPromptUi()
+                            populate()
+                        }
+                    }
+                    row.addView(label(ssid, 15f, R.color.text), LinearLayout.LayoutParams(0, -2, 1f))
+                    row.addView(label("✕", 14f, R.color.danger, true))
+                    box.addView(row)
+                }
+            }
+        }
+
+        populate()
+        val hasItems = WifiFixPrefs.loadTrustedWifiSsids(this).isNotEmpty() ||
+            WifiFixPrefs.loadWifiPromptSnoozeUntil(this) > System.currentTimeMillis()
+        val buttons = buildList {
+            if (hasItems) {
+                add(getString(R.string.wf_trusted_wifi_clear_all) to { d: android.app.AlertDialog ->
+                    WifiFixPrefs.clearTrustedWifiSsids(this@NetworkDiagnosticActivity)
+                    syncWifiPromptUi()
+                    Toast.makeText(this@NetworkDiagnosticActivity, R.string.wf_trusted_wifi_cleared, Toast.LENGTH_SHORT).show()
+                    d.dismiss()
+                })
+            }
+            add(getString(android.R.string.ok) to { d: android.app.AlertDialog -> d.dismiss() })
+        }
+        dlg = sahlDialog(getString(R.string.wf_trusted_wifi), box, *buttons.toTypedArray())
+        dlg.setOnDismissListener { syncWifiPromptUi() }
     }
 
     private fun buildCheckCard(kind: CheckKind): CheckCardViews {

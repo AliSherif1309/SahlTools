@@ -711,4 +711,18 @@
     <string name="wf_verify_dns_system">DNS: النظام</string>
     <string name="wf_verify_quic_on">منع QUIC: نشط (%1$d)</string>
     <string name="wf_verify_quic_off">منع QUIC: متوقف (%1$d)</string>
+    <string name="wf_notify_wifi_connect">إشعار عند الاتصال بالواي فاي</string>
+    <string name="wf_trusted_wifi">شبكات الواي فاي الموثوقة</string>
+    <string name="wf_trusted_wifi_count">شبكات الواي فاي الموثوقة (%1$d)</string>
+    <string name="wf_trusted_wifi_empty">لا توجد شبكات واي فاي موثوقة بعد.</string>
+    <string name="wf_trusted_wifi_snoozed">تم تأجيل إشعارات الشبكات غير المعروفة لمدة 24 ساعة.</string>
+    <string name="wf_trusted_wifi_remove_hint">اضغط على أي شبكة لإزالتها من الشبكات الموثوقة.</string>
+    <string name="wf_trusted_wifi_clear_all">مسح الكل</string>
+    <string name="wf_trusted_wifi_cleared">تم مسح قائمة شبكات الواي فاي الموثوقة</string>
+    <string name="wf_prompt_channel">إشعار درع الشبكة للواي فاي</string>
+    <string name="wf_prompt_title">تم الاتصال بالواي فاي — تفعيل درع الشبكة؟</string>
+    <string name="wf_prompt_text_ssid">الشبكة: %1$s</string>
+    <string name="wf_prompt_text_generic">اضغط تشغيل لحماية اتصال الواي فاي.</string>
+    <string name="wf_prompt_action_turn_on">تشغيل</string>
+    <string name="wf_prompt_action_trust">توثيق الواي فاي</string>
 </resources>
