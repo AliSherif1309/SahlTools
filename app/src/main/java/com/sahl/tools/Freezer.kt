@@ -23,13 +23,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
+import android.os.PersistableBundle
+import android.os.Process
 import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -39,7 +43,11 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.lang.reflect.Method
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuBinderWrapper
+import rikka.shizuku.SystemServiceHelper
 
 // ───────────────────────── Shizuku shell ─────────────────────────
 /** Runs shell commands (pm …) with Shizuku's permission. */
@@ -84,9 +92,14 @@ enum class AppFreezeState {
 
 // ───────────────────────── Freeze logic ─────────────────────────
 object Freezer {
+    private const val TAG = "Freezer"
     private const val PREF_FREEZE_LIST = "freezeList"
     private const val PREF_RESTRICTED_LIST = "restrictedPkgs"
     private const val PREF_FREEZE_MODE = "freezeMode"
+    private const val BUTTON_ACTION_UNSUSPEND = 1
+
+    @Volatile
+    private var hiddenApiExempted = false
 
     /** Apps that must never be frozen or removed, or the phone could stop working. */
     val protectedPkgs = setOf("android", "com.android.systemui", "com.android.phone", "com.android.settings", "com.sahl.tools",
@@ -194,12 +207,125 @@ object Freezer {
         return cmds
     }
 
+    private fun ensureHiddenApiBypass() {
+        if (!hiddenApiExempted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            synchronized(this) {
+                if (!hiddenApiExempted) {
+                    HiddenApiBypass.addHiddenApiExemptions("")
+                    hiddenApiExempted = true
+                }
+            }
+        }
+    }
+
+    internal fun resolveSetPackagesSuspendedCall(
+        methods: Array<Method>,
+        suspendDialogInfoClass: Class<*>,
+        pkg: String,
+        suspended: Boolean,
+        dialogInfo: Any?,
+        callingPackage: String,
+        userId: Int,
+        persistableBundleClass: Class<*> = PersistableBundle::class.java
+    ): Pair<Method, Array<Any?>>? {
+        val strArr = Array<String>::class.java
+        val boolPrim = java.lang.Boolean.TYPE
+        val intPrim = java.lang.Integer.TYPE
+        val strCls = String::class.java
+
+        val sig7 = arrayOf<Class<*>>(
+            strArr, boolPrim, persistableBundleClass, persistableBundleClass, suspendDialogInfoClass,
+            strCls, intPrim
+        )
+        val sig9 = arrayOf<Class<*>>(
+            strArr, boolPrim, persistableBundleClass, persistableBundleClass, suspendDialogInfoClass,
+            intPrim, strCls, intPrim, intPrim
+        )
+
+        for (method in methods) {
+            if (method.name != "setPackagesSuspendedAsUser") continue
+            val params = method.parameterTypes
+            if (params.contentEquals(sig9)) {
+                return method to arrayOf(arrayOf(pkg), suspended, null, null, dialogInfo, 0, callingPackage, userId, userId)
+            }
+            if (params.contentEquals(sig7)) {
+                return method to arrayOf(arrayOf(pkg), suspended, null, null, dialogInfo, callingPackage, userId)
+            }
+        }
+        return null
+    }
+
+    internal fun isSuspendCallSucceeded(result: Any?, pkg: String): Boolean {
+        val failed = result as? Array<*> ?: return false
+        return failed.none { it == pkg }
+    }
+
+    private fun buildSuspendDialogInfo(): Any {
+        val builderClass = Class.forName("android.content.pm.SuspendDialogInfo\$Builder")
+        val builder = builderClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        builderClass.getMethod("setMessage", String::class.java).invoke(builder, "Paused by Sahl Tools")
+        builderClass.getMethod("setNeutralButtonText", String::class.java).invoke(builder, "Unpause app")
+        builderClass.getMethod("setNeutralButtonAction", java.lang.Integer.TYPE).invoke(builder, BUTTON_ACTION_UNSUSPEND)
+        return builderClass.getMethod("build").invoke(builder)
+            ?: throw IllegalStateException("SuspendDialogInfo.Builder.build returned null")
+    }
+
+    private fun setSuspendedViaBinder(pkg: String, suspended: Boolean): Boolean {
+        ensureHiddenApiBypass()
+        val rawBinder = SystemServiceHelper.getSystemService("package")
+            ?: throw IllegalStateException("Package system service binder is null")
+        val binder = ShizukuBinderWrapper(rawBinder)
+        val iPackageManager = Class.forName("android.content.pm.IPackageManager\$Stub")
+            .getMethod("asInterface", IBinder::class.java)
+            .invoke(null, binder)
+            ?: throw IllegalStateException("IPackageManager.Stub.asInterface returned null")
+
+        val userId = Process.myUid() / 100000
+        val callingPackage = if (Shizuku.getUid() == 0) "android" else "com.android.shell"
+        val dialogInfoClass = Class.forName("android.content.pm.SuspendDialogInfo")
+        val dialogInfo = if (suspended) buildSuspendDialogInfo() else null
+
+        val (method, args) = resolveSetPackagesSuspendedCall(
+            methods = iPackageManager.javaClass.methods,
+            suspendDialogInfoClass = dialogInfoClass,
+            pkg = pkg,
+            suspended = suspended,
+            dialogInfo = dialogInfo,
+            callingPackage = callingPackage,
+            userId = userId
+        ) ?: throw NoSuchMethodException("No supported setPackagesSuspendedAsUser signature found")
+
+        val result = method.invoke(iPackageManager, *args)
+        return isSuspendCallSucceeded(result, pkg)
+    }
+
+    private fun setSuspended(pkg: String, suspended: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                if (setSuspendedViaBinder(pkg, suspended)) return true
+                Log.w(TAG, "Binder setPackagesSuspendedAsUser failed for $pkg (suspended=$suspended); falling back to shell")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Binder setPackagesSuspendedAsUser threw for $pkg (suspended=$suspended); falling back to shell", t)
+            }
+        }
+        val cmd = if (suspended) "pm suspend --user 0 $pkg" else "pm unsuspend --user 0 $pkg"
+        return Shell.run(cmd).first == 0
+    }
+
     fun freeze(pkg: String): Boolean {
         if (pkg in protectedPkgs) return false
         val mode = freezeMode()
         return when (mode) {
-            FreezeMode.DISABLE, FreezeMode.SUSPEND -> {
+            FreezeMode.DISABLE -> {
                 val ok = Shell.run(freezeCommands(pkg, mode).first()).first == 0
+                if (ok && ::app.isInitialized) {
+                    val r = restrictedList(app)
+                    if (r.remove(pkg)) saveRestricted(app, r)
+                }
+                ok
+            }
+            FreezeMode.SUSPEND -> {
+                val ok = setSuspended(pkg, true)
                 if (ok && ::app.isInitialized) {
                     val r = restrictedList(app)
                     if (r.remove(pkg)) saveRestricted(app, r)
@@ -209,7 +335,7 @@ object Freezer {
             FreezeMode.RESTRICT_BG -> {
                 if (::app.isInitialized && isDisabledOrSuspended(app, pkg)) {
                     Shell.run("pm enable $pkg")
-                    Shell.run("pm unsuspend --user 0 $pkg")
+                    setSuspended(pkg, false)
                 }
                 val r1 = Shell.run("cmd appops set $pkg RUN_ANY_IN_BACKGROUND ignore").first
                 val r2 = Shell.run("cmd appops set $pkg RUN_IN_BACKGROUND ignore").first
@@ -229,16 +355,16 @@ object Freezer {
         val a1 = Shell.run("cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow").first
         val a2 = Shell.run("cmd appops set $pkg RUN_IN_BACKGROUND allow").first
         var e1 = -1
-        var e2 = -1
+        var unsuspended = false
         if (!::app.isInitialized || isDisabledOrSuspended(app, pkg)) {
             e1 = Shell.run("pm enable $pkg").first
-            e2 = Shell.run("pm unsuspend --user 0 $pkg").first
+            unsuspended = setSuspended(pkg, false)
         }
         if (::app.isInitialized) {
             val r = restrictedList(app)
             if (r.remove(pkg)) saveRestricted(app, r)
         }
-        return a1 == 0 || a2 == 0 || e1 == 0 || e2 == 0
+        return a1 == 0 || a2 == 0 || e1 == 0 || unsuspended
     }
 
     fun forceStopRestricted(c: Context): Int {
