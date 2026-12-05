@@ -42,9 +42,9 @@ object SettingsBackup {
 
     private val hasOrgJson: Boolean by lazy {
         try {
-            JSONObject()
-            true
-        } catch (_: RuntimeException) {
+            val s = JSONObject().put("ok", true).toString()
+            !s.isNullOrBlank() && JSONObject(s).getBoolean("ok")
+        } catch (_: Throwable) {
             false
         }
     }
