@@ -5,8 +5,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
@@ -48,15 +51,60 @@ fun Context.rounded(color: Int, r: Int = 20) = GradientDrawable().apply {
     cornerRadius = dp(r).toFloat(); setColor(getColor(color))
 }
 
-fun Context.sahlButton(text: String, onTap: () -> Unit) = Button(this).apply {
-    this.text = text; isAllCaps = false; typeface = Typeface.create(sahlFont(), Typeface.BOLD)
-    setTextColor(getColor(R.color.emerald)); background = null
+enum class SahlButtonStyle { PRIMARY, TONAL, OUTLINED, TEXT }
+
+fun Context.sahlButton(
+    text: String,
+    style: SahlButtonStyle = SahlButtonStyle.TONAL,
+    onTap: () -> Unit
+) = Button(this).apply {
+    this.text = text
+    isAllCaps = false
+    textSize = 14f
+    gravity = Gravity.CENTER
+    typeface = Typeface.create(sahlFont(), Typeface.BOLD)
+    stateListAnimator = null
+    minHeight = 0
+    minimumHeight = dp(38)
+    minWidth = 0
+    minimumWidth = dp(48)
+    setPadding(dp(14), dp(8), dp(14), dp(8))
+    val radius = dp(20).toFloat()
+    val contentBg = when (style) {
+        SahlButtonStyle.PRIMARY -> GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(getColor(R.color.emerald))
+        }
+        SahlButtonStyle.TONAL -> GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(getColor(R.color.tonal))
+            setStroke(dp(1), getColor(R.color.line))
+        }
+        SahlButtonStyle.OUTLINED -> GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(1), getColor(R.color.emerald))
+        }
+        SahlButtonStyle.TEXT -> null
+    }
+    val mask = GradientDrawable().apply {
+        cornerRadius = radius
+        setColor(Color.WHITE)
+    }
+    background = RippleDrawable(ColorStateList.valueOf(getColor(R.color.ripple)), contentBg, mask)
+    setTextColor(if (style == SahlButtonStyle.PRIMARY) Color.WHITE else getColor(R.color.emerald))
     setOnClickListener { onTap() }
 }
 
 fun Context.card() = LinearLayout(this).apply {
-    orientation = LinearLayout.VERTICAL; background = rounded(R.color.card)
-    setPadding(dp(16), dp(14), dp(16), dp(14)); elevation = dp(2).toFloat()
+    orientation = LinearLayout.VERTICAL
+    background = GradientDrawable().apply {
+        cornerRadius = dp(20).toFloat()
+        setColor(getColor(R.color.card))
+        setStroke(dp(1), getColor(R.color.line))
+    }
+    setPadding(dp(16), dp(14), dp(16), dp(14))
+    elevation = dp(2).toFloat()
 }
 
 /** A full screen with a title, ready for content; returns the column to add views to. */
@@ -73,7 +121,11 @@ fun LinearLayout.addSpaced(v: View) = addView(v, LinearLayout.LayoutParams(-1, -
 
 fun Context.row(vararg views: View) = LinearLayout(this).apply {
     gravity = Gravity.CENTER_VERTICAL or Gravity.START
-    for (v in views) addView(v)
+    for ((idx, v) in views.withIndex()) {
+        val lp = (v.layoutParams as? LinearLayout.LayoutParams) ?: LinearLayout.LayoutParams(-2, -2)
+        if (idx < views.lastIndex && lp.marginEnd == 0) lp.marginEnd = dp(8)
+        addView(v, lp)
+    }
 }
 
 fun Context.copy(text: String) {
@@ -91,22 +143,45 @@ fun Context.openLink(text: String) = try {
 
 /** A dialog in the Sahl colours (works in dark mode): title, content, and our own buttons. */
 fun Context.sahlDialog(title: String, content: android.view.View, vararg buttons: Pair<String, (android.app.AlertDialog) -> Unit>): android.app.AlertDialog {
-    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(18), dp(20), dp(8)) }
-    col.addView(label(title, 20f, R.color.text, true).apply { setPadding(0, 0, 0, dp(8)) })
+    val col = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(20), dp(18), dp(20), dp(14))
+    }
+    col.addView(label(title, 20f, R.color.text, true).apply { setPadding(0, 0, 0, dp(10)) })
     col.addView(content)
-    val bar = LinearLayout(this).apply { gravity = Gravity.END }
+    val bar = LinearLayout(this).apply {
+        gravity = Gravity.END
+        setPadding(0, dp(14), 0, 0)
+    }
     col.addView(bar, LinearLayout.LayoutParams(-1, -2))
     val d = android.app.AlertDialog.Builder(this).setView(ScrollView(this).apply { addView(col) }).create()
-    for ((t, act) in buttons) bar.addView(sahlButton(t) { act(d) })
-    d.window?.setBackgroundDrawable(rounded(R.color.card, 24))
+    for ((idx, pair) in buttons.withIndex()) {
+        val (t, act) = pair
+        bar.addView(
+            sahlButton(t, SahlButtonStyle.TONAL) { act(d) },
+            LinearLayout.LayoutParams(-2, -2).apply { if (idx > 0) marginStart = dp(8) }
+        )
+    }
+    d.window?.setBackgroundDrawable(GradientDrawable().apply {
+        cornerRadius = dp(24).toFloat()
+        setColor(getColor(R.color.card))
+        setStroke(dp(1), getColor(R.color.line))
+    })
     d.show()
     return d
 }
 
 /** Buttons that wrap onto new lines instead of squashing (simple vertical list when there are many). */
 fun Context.actions(vararg buttons: android.view.View): LinearLayout =
-    if (buttons.size <= 2) row(*buttons)
-    else LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.START; for (b in buttons) addView(b) }
+    if (buttons.size <= 2) row(*buttons).apply { setPadding(0, dp(6), 0, 0) }
+    else LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.START
+        setPadding(0, dp(6), 0, 0)
+        for ((idx, b) in buttons.withIndex()) {
+            addView(b, LinearLayout.LayoutParams(-2, -2).apply { if (idx < buttons.lastIndex) bottomMargin = dp(6) })
+        }
+    }
 
 /**
  * Adds a Quick Settings tile. Uses Android's "Add tile" pop-up when the phone supports it;
