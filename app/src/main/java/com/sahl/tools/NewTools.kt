@@ -392,19 +392,7 @@ class ScreenLightActivity : Activity() {
             setOnClickListener { i = (i + 1) % colors.size; setBackgroundColor(colors[i]); hint.visibility = View.GONE }
         }
         setContentView(root)
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            val (l, _, r, b) = if (android.os.Build.VERSION.SDK_INT >= 30) {
-                val ins = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
-                intArrayOf(ins.left, ins.top, ins.right, ins.bottom)
-            } else {
-                @Suppress("DEPRECATION")
-                intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
-            }
-            (hint.layoutParams as FrameLayout.LayoutParams).apply { leftMargin = l; rightMargin = r; bottomMargin = dp(48) + b }
-            hint.requestLayout()
-            insets
-        }
-        root.requestApplyInsets()
+        root.applySafeInsets()
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 }

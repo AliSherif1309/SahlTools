@@ -7,10 +7,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -24,6 +28,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
     private val switches = HashMap<String, Switch>()
@@ -34,6 +39,15 @@ class MainActivity : Activity() {
     private lateinit var favBox: LinearLayout
     private val favEntries = LinkedHashMap<String, Triple<Int, Int, () -> Unit>>() // id -> (titleRes, iconRes, onTap)
     private var currentQuery = ""
+    private var netShieldPill: LinearLayout? = null
+    private var netShieldVal: TextView? = null
+    private var shizukuPill: LinearLayout? = null
+    private var shizukuVal: TextView? = null
+    private var freezerPill: LinearLayout? = null
+    private var freezerVal: TextView? = null
+    private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        runOnUiThread { refreshStatusStrip() }
+    }
 
     private fun pinnedIds(): MutableSet<String> =
         Tools.prefs(this).getStringSet("pinned_tools", emptySet())?.toMutableSet() ?: HashSet()
@@ -192,7 +206,31 @@ class MainActivity : Activity() {
             setOnClickListener { openSahlSuiteSwitcher() }
         }
         headerRow.addView(seal, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
-        headerRow.addView(text(getString(R.string.app_name), 30f, R.color.emerald, true), LinearLayout.LayoutParams(0, -2, 1f))
+        headerRow.addView(text(getString(R.string.app_name), 26f, R.color.emerald, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        headerRow.addView(
+            sahlButton(getString(R.string.hub_setup_short), SahlButtonStyle.TONAL) {
+                AppToolsHub.showSetupHealthDialog(this)
+            }.apply {
+                textSize = 12.5f
+                minimumHeight = dp(34)
+                setPadding(dp(11), dp(5), dp(11), dp(5))
+            },
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+        )
+        headerRow.addView(
+            sahlButton("⋮", SahlButtonStyle.TONAL) {
+                AppToolsHub.showSettingsBackupMenu(this)
+            }.apply {
+                textSize = 16f
+                minimumHeight = dp(34)
+                minimumWidth = dp(36)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            },
+            LinearLayout.LayoutParams(-2, -2)
+        )
         list.addView(headerRow)
         list.addView(text(getString(R.string.tagline), 15f, R.color.sub).apply { setPadding(0, dp(2), 0, dp(12)) })
         sahlOccasionText()?.let { occ ->
@@ -221,12 +259,16 @@ class MainActivity : Activity() {
             val c = card()
             c.addView(text(getString(R.string.crash_t), 16f, R.color.text, true))
             c.addView(text(report.lineSequence().take(4).joinToString("\n"), 12f, R.color.sub))
-            val r = LinearLayout(this)
-            r.addView(button(getString(R.string.crash_copy)) { copy(report) })
-            r.addView(button(getString(R.string.crash_dismiss)) { Tools.prefs(this).edit().remove("crash").apply(); c.visibility = View.GONE })
+            val r = row(
+                button(getString(R.string.crash_copy)) { copy(report) },
+                button(getString(R.string.crash_dismiss)) { Tools.prefs(this).edit().remove("crash").apply(); c.visibility = View.GONE }
+            ).apply { setPadding(0, dp(6), 0, 0) }
             c.addView(r)
             list.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
+
+        // Live 3-pill Status Strip (refreshed only in onResume, zero background loops)
+        list.addView(buildStatusStripCard(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         // Search + category shortcuts
         val search = android.widget.EditText(this).apply {
@@ -268,12 +310,12 @@ class MainActivity : Activity() {
             setOnClickListener { search.setText(""); scroller.post { scroller.smoothScrollTo(0, header.top) } }
         }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8); topMargin = dp(6) })
 
-        list.addView(button(getString(R.string.check_updates) + "  ·  v" + BuildConfig.VERSION_NAME) { checkUpdate(true) })
+        list.addView(
+            button(getString(R.string.check_updates) + "  ·  v" + BuildConfig.VERSION_NAME) { checkUpdate(true) },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) }
+        )
         list.addView(text(getString(R.string.battery_hint), 13f, R.color.sub).apply { setPadding(dp(4), dp(8), dp(4), 0) })
-        val uCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(R.color.card, 22)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
+        val uCard = card().apply { setPadding(dp(16), dp(12), dp(16), dp(12)) }
         val goldHdr = if ((resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES) 0xFFF5C84C.toInt() else 0xFFB88922.toInt()
         uCard.addView(text(if (resources.configuration.locales[0].language == "ar") "اتحاد سهل" else "Sahl Union", 13f, R.color.emerald, true).apply { setTextColor(goldHdr) })
         uCard.addView(SahlUnionApps.strip(this, getColor(R.color.sub)))
@@ -282,16 +324,14 @@ class MainActivity : Activity() {
         setContentView(scroller)
         scroller.applySafeInsets(includeIme = true)
 
+        try { Shizuku.addRequestPermissionResultListener(shizukuPermListener) } catch (_: Throwable) {}
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         checkUpdate()
         Updater.scheduleDaily(this)
     }
 
     private fun card(k: String): View {
-        val c = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(R.color.card)
-            setPadding(dp(16), dp(14), dp(16), dp(14)); elevation = dp(2).toFloat()
-        }
+        val c = card()
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val icon = ImageView(this).apply {
             setImageResource(Tools.icon(k)); background = rounded(R.color.emerald, 14)
@@ -362,10 +402,147 @@ class MainActivity : Activity() {
         return c
     }
 
-    private fun button(label: String, onTap: () -> Unit) = Button(this).apply {
-        text = label; isAllCaps = false; typeface = Typeface.create(font, Typeface.BOLD)
-        setTextColor(getColor(R.color.emerald)); background = null
-        setOnClickListener { onTap() }
+    private fun button(label: String, style: SahlButtonStyle = SahlButtonStyle.TONAL, onTap: () -> Unit) =
+        sahlButton(label, style, onTap)
+
+    private fun buildStatusStripCard(): LinearLayout {
+        val stripCard = card().apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        fun makePill(titleRes: Int, onTap: () -> Unit): Pair<LinearLayout, TextView> {
+            val pill = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener { onTap() }
+            }
+            pill.addView(text(getString(titleRes), 11.5f, R.color.sub, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+            })
+            val valTv = text("", 12.5f, R.color.text, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                setPadding(0, dp(2), 0, 0)
+            }
+            pill.addView(valTv)
+            return pill to valTv
+        }
+
+        val (nsPill, nsVal) = makePill(R.string.status_net_shield) { toggleNetShieldFromStrip() }
+        val (shPill, shVal) = makePill(R.string.status_shizuku) { handleShizukuPillTap() }
+        val (frPill, frVal) = makePill(R.string.status_freezer) {
+            startActivity(Intent(this, FreezerActivity::class.java))
+        }
+        netShieldPill = nsPill; netShieldVal = nsVal
+        shizukuPill = shPill; shizukuVal = shVal
+        freezerPill = frPill; freezerVal = frVal
+
+        row.addView(nsPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        row.addView(shPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        row.addView(frPill, LinearLayout.LayoutParams(0, -2, 1f))
+        stripCard.addView(row)
+        refreshStatusStrip()
+        return stripCard
+    }
+
+    private fun styleStatusPill(pill: LinearLayout?, valTv: TextView?, labelText: String, accentColor: Int, active: Boolean) {
+        val p = pill ?: return
+        val tv = valTv ?: return
+        tv.text = labelText
+        tv.setTextColor(accentColor)
+        val contentBg = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(getColor(if (active) R.color.tonal else R.color.bg))
+            setStroke(dp(1), if (active) accentColor else getColor(R.color.line))
+        }
+        val mask = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(Color.WHITE)
+        }
+        p.background = RippleDrawable(ColorStateList.valueOf(getColor(R.color.ripple)), contentBg, mask)
+    }
+
+    private fun refreshStatusStrip() {
+        val emerald = getColor(R.color.ok)
+        val muted = getColor(R.color.sub)
+        val amber = 0xFFD49B1A.toInt()
+
+        val vpnState = WifiFixRuntimeState.status.value
+        val netActive = vpnState == BypassState.RUNNING || vpnState == BypassState.STARTING
+        styleStatusPill(
+            netShieldPill,
+            netShieldVal,
+            "● " + getString(if (netActive) R.string.status_active else R.string.status_off),
+            if (netActive) emerald else muted,
+            netActive
+        )
+
+        val shizukuConnected = WifiPasswords.state() == 2
+        styleStatusPill(
+            shizukuPill,
+            shizukuVal,
+            "● " + getString(if (shizukuConnected) R.string.status_connected else R.string.status_offline),
+            if (shizukuConnected) emerald else amber,
+            shizukuConnected
+        )
+
+        val apps = Freezer.list(this)
+        val total = apps.size
+        val frozen = apps.count { Freezer.isHandled(this, it) }
+        styleStatusPill(
+            freezerPill,
+            freezerVal,
+            getString(R.string.status_freezer_fmt, frozen, total),
+            if (frozen > 0) emerald else muted,
+            frozen > 0
+        )
+    }
+
+    private fun toggleNetShieldFromStrip() {
+        val st = WifiFixRuntimeState.status.value
+        val active = st == BypassState.RUNNING || st == BypassState.STARTING
+        if (active) {
+            try {
+                WifiFixRuntimeState.update(BypassState.STOPPING, error = null)
+                startService(Intent(this, SahlWifiFixVpnService::class.java).setAction(SahlWifiFixVpnService.ACTION_STOP))
+            } catch (_: Exception) {
+                WifiFixRuntimeState.update(BypassState.IDLE, startedAtMs = null, error = null)
+            }
+            refreshStatusStrip()
+            window.decorView.postDelayed({ if (!isFinishing && !isDestroyed) refreshStatusStrip() }, 350)
+            return
+        }
+        if (VpnService.prepare(this) == null) {
+            try {
+                WifiFixRuntimeState.update(BypassState.STARTING, startedAtMs = null, error = null)
+                startForegroundService(Intent(this, SahlWifiFixVpnService::class.java).setAction(SahlWifiFixVpnService.ACTION_START))
+            } catch (_: Exception) {
+                WifiFixRuntimeState.update(BypassState.IDLE, startedAtMs = null, error = null)
+            }
+            refreshStatusStrip()
+            window.decorView.postDelayed({ if (!isFinishing && !isDestroyed) refreshStatusStrip() }, 350)
+        } else {
+            startActivity(Intent(this, NetworkDiagnosticActivity::class.java))
+        }
+    }
+
+    private fun handleShizukuPillTap() {
+        if (WifiPasswords.state() == 1) {
+            try {
+                Shizuku.requestPermission(8)
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        AppToolsHub.showSetupHealthDialog(this)
     }
 
     /** Asks Android to put this tool's tile in the Quick Settings panel (Android 13+). */
@@ -398,6 +575,7 @@ class MainActivity : Activity() {
         linkOffBar?.visibility = if (wanted && !linksChecked()) View.VISIBLE else View.GONE
         for ((k, s) in switches) s.isChecked = Tools.isOn(this, k)
         soundBtn?.text = getString(R.string.sound_now, SoundMode.name(this))
+        refreshStatusStrip()
     }
 
     /** Scan & share tools: each opens its own screen, or works from Android's Share menu. */
@@ -507,6 +685,24 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        try { Shizuku.removeRequestPermissionResultListener(shizukuPermListener) } catch (_: Throwable) {}
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (AppToolsHub.handleActivityResult(this, requestCode, resultCode, data) {
+                renderFavorites()
+                sync()
+            }
+        ) {
+            return
+        }
+        sync()
+    }
+
     /** Checks GitHub for a newer version (Sahl Adhan way): gold card with notes, "Update now" downloads in the browser. */
     private fun checkUpdate(manual: Boolean = false) {
         if (manual) { updateBar.text = Updater.checkingText(this); updateBar.visibility = View.VISIBLE; updateBar.setOnClickListener(null) }
@@ -528,15 +724,21 @@ class MainActivity : Activity() {
                     Toast.makeText(this, Updater.downloadingText(this), Toast.LENGTH_LONG).show()
                 }
                 if (!isFinishing && !isDestroyed) {
-                    android.app.AlertDialog.Builder(this)
-                        .setTitle(Updater.availableText(this, r))
-                        .setMessage(r.notes.ifBlank { Updater.tr(this, "A new version of Sahl Tools is ready.", "إصدار جديد من أدوات سهل جاهز.") })
-                        .setPositiveButton(Updater.updateNowText(this)) { _, _ ->
+                    val msg = label(
+                        r.notes.ifBlank { Updater.tr(this, "A new version of Sahl Tools is ready.", "إصدار جديد من أدوات سهل جاهز.") },
+                        14.5f,
+                        R.color.sub
+                    )
+                    sahlDialog(
+                        Updater.availableText(this, r),
+                        msg,
+                        Updater.tr(this, "Later", "لاحقًا") to { d -> d.dismiss() },
+                        Updater.updateNowText(this) to { d ->
+                            d.dismiss()
                             Updater.downloadAndInstall(this, r)
                             Toast.makeText(this, Updater.downloadingText(this), Toast.LENGTH_LONG).show()
                         }
-                        .setNegativeButton(Updater.tr(this, "Later", "لاحقًا"), null)
-                        .show()
+                    )
                 }
                 if (manual) {
                     Toast.makeText(this, Updater.availableText(this, r), Toast.LENGTH_LONG).show()
