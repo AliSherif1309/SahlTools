@@ -123,6 +123,10 @@ object WifiFixPrefs {
     private const val K_SPLIT_MODE = "wf_split_mode"
     private const val K_SELECTED_PKGS = "wf_selected_pkgs"
     private const val K_EXCLUDE_PUSH_APPS = "wf_exclude_push_apps"
+    private const val K_NOTIFY_WIFI_CONNECT = "wf_notify_wifi_connect"
+    const val K_TRUSTED_WIFI_SSIDS = "trusted_wifi_ssids"
+    private const val K_WIFI_PROMPT_HISTORY = "wf_prompt_history"
+    private const val K_WIFI_PROMPT_SNOOZE_UNTIL = "wf_prompt_snooze_until"
 
     fun load(c: Context): WifiFixConfig {
         val p = Tools.prefs(c)
@@ -169,6 +173,52 @@ object WifiFixPrefs {
             .putStringSet(K_SELECTED_PKGS, cfg.selectedPackages)
             .putBoolean(K_EXCLUDE_PUSH_APPS, cfg.excludePushApps)
             .apply()
+    }
+
+    fun isNotifyOnWifiConnect(c: Context): Boolean =
+        Tools.prefs(c).getBoolean(K_NOTIFY_WIFI_CONNECT, false)
+
+    fun setNotifyOnWifiConnect(c: Context, enabled: Boolean) {
+        Tools.prefs(c).edit().putBoolean(K_NOTIFY_WIFI_CONNECT, enabled).apply()
+    }
+
+    fun loadTrustedWifiSsids(c: Context): Set<String> =
+        Tools.prefs(c).getStringSet(K_TRUSTED_WIFI_SSIDS, emptySet())?.toSet() ?: emptySet()
+
+    fun addTrustedWifiSsid(c: Context, ssid: String) {
+        val clean = WifiShieldPromptPolicy.normalizeSsid(ssid) ?: return
+        val updated = HashSet(loadTrustedWifiSsids(c))
+        updated.add(clean)
+        Tools.prefs(c).edit().putStringSet(K_TRUSTED_WIFI_SSIDS, updated).apply()
+    }
+
+    fun removeTrustedWifiSsid(c: Context, ssid: String) {
+        val updated = HashSet(loadTrustedWifiSsids(c))
+        updated.remove(ssid)
+        Tools.prefs(c).edit().putStringSet(K_TRUSTED_WIFI_SSIDS, updated).apply()
+    }
+
+    fun clearTrustedWifiSsids(c: Context) {
+        Tools.prefs(c).edit()
+            .remove(K_TRUSTED_WIFI_SSIDS)
+            .remove(K_WIFI_PROMPT_SNOOZE_UNTIL)
+            .apply()
+    }
+
+    fun loadWifiPromptHistory(c: Context): Map<String, Long> =
+        WifiShieldPromptPolicy.parseHistory(Tools.prefs(c).getStringSet(K_WIFI_PROMPT_HISTORY, emptySet()))
+
+    fun saveWifiPromptHistory(c: Context, history: Map<String, Long>) {
+        Tools.prefs(c).edit()
+            .putStringSet(K_WIFI_PROMPT_HISTORY, HashSet(WifiShieldPromptPolicy.serializeHistory(history)))
+            .apply()
+    }
+
+    fun loadWifiPromptSnoozeUntil(c: Context): Long =
+        Tools.prefs(c).getLong(K_WIFI_PROMPT_SNOOZE_UNTIL, 0L)
+
+    fun setWifiPromptSnoozeUntil(c: Context, untilMs: Long) {
+        Tools.prefs(c).edit().putLong(K_WIFI_PROMPT_SNOOZE_UNTIL, untilMs).apply()
     }
 }
 
