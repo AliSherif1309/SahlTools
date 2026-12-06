@@ -481,7 +481,7 @@ class BtCallGuardService : Service() {
             .setContentText(body)
             .setContentIntent(openPending)
             .setOngoing(true)
-            .setSilent(true)
+            .setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stopPending).build())
             .build()
     }
