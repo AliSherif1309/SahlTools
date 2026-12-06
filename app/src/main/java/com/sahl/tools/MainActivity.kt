@@ -615,6 +615,9 @@ class MainActivity : Activity() {
             R.string.add_tile to { addTile(ScanTile::class.java, R.string.scan_t, R.drawable.ic_scan) })
         add(R.string.cg_t, R.string.cg_d, R.drawable.ic_shield,
             R.string.open to { startActivity(Intent(this, CallGuardActivity::class.java)) })
+        add(R.string.bt_t, R.string.bt_d, R.drawable.ic_bt_headset,
+            R.string.open to { startActivity(Intent(this, BtCallGuardActivity::class.java)) },
+            R.string.add_tile to { addTile(BtCallFixTileService::class.java, R.string.bt_tile_label, R.drawable.ic_bt_headset) })
         add(R.string.sg_t, R.string.sg_d, R.drawable.ic_shield,
             R.string.open to { startActivity(Intent(this, ScamGuardActivity::class.java)) })
         currentTitle = getString(R.string.sec_apps)
