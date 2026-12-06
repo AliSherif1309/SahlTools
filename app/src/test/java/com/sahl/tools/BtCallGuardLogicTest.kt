@@ -235,4 +235,155 @@ class BtCallGuardLogicTest {
         assertEquals(0, buf.size())
         assertEquals("", buf.formatLog())
     }
+
+    @Test
+    fun bondedDevicePickerPrioritizesConnectedAudioAndFiltersNonAudioByDefault() {
+        val candidates = listOf(
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "44:44:44:44:44:44",
+                alias = "Car OBD Scanner",
+                name = "OBDII",
+                isAudioClass = false,
+                isInAvailableCommDevices = false,
+                isConnectedAudio = false,
+            ),
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "33:33:33:33:33:33",
+                alias = "Sony WH-1000XM5",
+                name = "WH-1000XM5",
+                isAudioClass = true,
+                isInAvailableCommDevices = false,
+                isConnectedAudio = false,
+            ),
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "22:22:22:22:22:22",
+                alias = null,
+                name = "AirPods Pro",
+                isAudioClass = true,
+                isInAvailableCommDevices = false,
+                isConnectedAudio = false,
+            ),
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "11:11:11:11:11:11",
+                alias = "Zebra Earbuds",
+                name = "Zebra",
+                isAudioClass = false,
+                isInAvailableCommDevices = true,
+                isConnectedAudio = true,
+            ),
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "55:55:55:55:55:55",
+                alias = "Galaxy Watch",
+                name = "Watch",
+                isAudioClass = false,
+                isInAvailableCommDevices = false,
+                isConnectedAudio = false,
+            ),
+        )
+
+        // Default (audio headsets only): connected comm device first, then alphabetical audio-class headsets, non-audio excluded
+        val audioOnly = BtCallGuardLogic.prepareBondedDevicesForPicker(
+            candidates = candidates,
+            includeNonAudio = false,
+            fallbackLabel = "Bluetooth Headset",
+        )
+        assertEquals(3, audioOnly.size)
+        assertEquals("Zebra Earbuds", audioOnly[0].displayName)
+        assertTrue(audioOnly[0].isConnected)
+        assertTrue(audioOnly[0].isAudioHeadset)
+
+        assertEquals("AirPods Pro", audioOnly[1].displayName)
+        assertFalse(audioOnly[1].isConnected)
+        assertTrue(audioOnly[1].isAudioHeadset)
+
+        assertEquals("Sony WH-1000XM5", audioOnly[2].displayName)
+        assertFalse(audioOnly[2].isConnected)
+
+        // Show all paired devices: connected audio first, then other audio headsets, then non-audio devices alphabetically
+        val allDevices = BtCallGuardLogic.prepareBondedDevicesForPicker(
+            candidates = candidates,
+            includeNonAudio = true,
+            fallbackLabel = "Bluetooth Headset",
+        )
+        assertEquals(5, allDevices.size)
+        assertEquals(
+            listOf("Zebra Earbuds", "AirPods Pro", "Sony WH-1000XM5", "Car OBD Scanner", "Galaxy Watch"),
+            allDevices.map { it.displayName },
+        )
+        assertFalse(allDevices[3].isAudioHeadset)
+        assertFalse(allDevices[4].isAudioHeadset)
+    }
+
+    @Test
+    fun bondedDevicePickerUsesSafeFallbackWhenNamesBlankAndDeduplicatesMacs() {
+        val candidates = listOf(
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "aa:bb:cc:dd:ee:ff",
+                alias = "   ",
+                name = "",
+                isAudioClass = true,
+            ),
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "AA:BB:CC:DD:EE:FF",
+                alias = null,
+                name = null,
+                isAudioClass = false,
+                isInAvailableCommDevices = true,
+            ),
+            BtCallGuardLogic.BondedDeviceCandidate(
+                macAddress = "   ",
+                alias = "Ignored Blank MAC",
+                isAudioClass = true,
+            ),
+        )
+
+        val result = BtCallGuardLogic.prepareBondedDevicesForPicker(
+            candidates = candidates,
+            includeNonAudio = true,
+            fallbackLabel = "Bluetooth Headset",
+        )
+        assertEquals(1, result.size)
+        assertEquals("AA:BB:CC:DD:EE:FF", result[0].macAddress)
+        assertEquals("Bluetooth Headset", result[0].displayName)
+        assertTrue(result[0].isConnected)
+        assertTrue(result[0].isAudioHeadset)
+    }
+
+    @Test
+    fun resolvePersistedHeadsetNamePrefersFriendlyNameOverRawMac() {
+        val mac = "AA:BB:CC:DD:EE:FF"
+
+        // Alias / selected friendly name wins over callback raw MAC
+        assertEquals(
+            "My Earbuds",
+            BtCallGuardLogic.resolvePersistedHeadsetName(
+                preferredName = "My Earbuds",
+                callbackName = mac,
+                macAddress = mac,
+                fallbackLabel = "Bluetooth Headset",
+            ),
+        )
+
+        // Callback friendly name used when preferredName is blank
+        assertEquals(
+            "Jabra Elite",
+            BtCallGuardLogic.resolvePersistedHeadsetName(
+                preferredName = "  ",
+                callbackName = "Jabra Elite",
+                macAddress = mac,
+                fallbackLabel = "Bluetooth Headset",
+            ),
+        )
+
+        // Never returns raw MAC when both are blank or equal to MAC
+        assertEquals(
+            "Bluetooth Headset",
+            BtCallGuardLogic.resolvePersistedHeadsetName(
+                preferredName = "aa:bb:cc:dd:ee:ff",
+                callbackName = mac,
+                macAddress = mac,
+                fallbackLabel = "Bluetooth Headset",
+            ),
+        )
+    }
 }

@@ -197,6 +197,105 @@ object BtCallGuardLogic {
         return if (cleaned.isEmpty()) null else cleaned
     }
 
+    data class BondedDeviceCandidate(
+        val macAddress: String,
+        val alias: String? = null,
+        val name: String? = null,
+        val isAudioClass: Boolean = false,
+        val isInAvailableCommDevices: Boolean = false,
+        val isConnectedAudio: Boolean = false,
+    ) {
+        val isAudioHeadset: Boolean
+            get() = isAudioClass || isInAvailableCommDevices || isConnectedAudio
+
+        val isConnected: Boolean
+            get() = isInAvailableCommDevices || isConnectedAudio
+    }
+
+    data class PickerDeviceItem(
+        val macAddress: String,
+        val displayName: String,
+        val isAudioHeadset: Boolean,
+        val isConnected: Boolean,
+    )
+
+    fun resolveDeviceDisplayName(
+        alias: String?,
+        name: String?,
+        fallbackLabel: String,
+    ): String {
+        val cleanAlias = alias?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanAlias != null) return cleanAlias
+        val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanName != null) return cleanName
+        return fallbackLabel.trim().ifEmpty { "Bluetooth Headset" }
+    }
+
+    fun resolvePersistedHeadsetName(
+        preferredName: String?,
+        callbackName: String?,
+        macAddress: String,
+        fallbackLabel: String,
+    ): String {
+        val normMac = normalizeMac(macAddress)
+        val candidates = listOf(preferredName, callbackName)
+        for (raw in candidates) {
+            val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            if (normMac != null && cleaned.uppercase(Locale.US) == normMac) continue
+            return cleaned
+        }
+        return fallbackLabel.trim().ifEmpty { "Bluetooth Headset" }
+    }
+
+    /**
+     * Filters and sorts bonded Bluetooth devices for the headset picker:
+     * 1. Connected audio headsets at the very top
+     * 2. Audio-class / communication devices prioritized ahead of non-audio devices
+     * 3. Alphabetical by human-readable display name, then MAC address
+     */
+    fun prepareBondedDevicesForPicker(
+        candidates: List<BondedDeviceCandidate>,
+        includeNonAudio: Boolean = false,
+        fallbackLabel: String = "Bluetooth Headset",
+    ): List<PickerDeviceItem> {
+        val deduped = LinkedHashMap<String, BondedDeviceCandidate>()
+        for (candidate in candidates) {
+            val mac = normalizeMac(candidate.macAddress) ?: continue
+            val existing = deduped[mac]
+            if (existing == null) {
+                deduped[mac] = candidate.copy(macAddress = mac)
+            } else {
+                deduped[mac] = BondedDeviceCandidate(
+                    macAddress = mac,
+                    alias = existing.alias?.takeIf { it.isNotBlank() } ?: candidate.alias,
+                    name = existing.name?.takeIf { it.isNotBlank() } ?: candidate.name,
+                    isAudioClass = existing.isAudioClass || candidate.isAudioClass,
+                    isInAvailableCommDevices = existing.isInAvailableCommDevices || candidate.isInAvailableCommDevices,
+                    isConnectedAudio = existing.isConnectedAudio || candidate.isConnectedAudio,
+                )
+            }
+        }
+
+        return deduped.values
+            .asSequence()
+            .filter { includeNonAudio || it.isAudioHeadset }
+            .map { c ->
+                PickerDeviceItem(
+                    macAddress = c.macAddress,
+                    displayName = resolveDeviceDisplayName(c.alias, c.name, fallbackLabel),
+                    isAudioHeadset = c.isAudioHeadset,
+                    isConnected = c.isConnected,
+                )
+            }
+            .sortedWith(
+                compareByDescending<PickerDeviceItem> { it.isConnected }
+                    .thenByDescending { it.isAudioHeadset }
+                    .thenBy { it.displayName.lowercase(Locale.US) }
+                    .thenBy { it.macAddress }
+            )
+            .toList()
+    }
+
     enum class EventType(val label: String) {
         SCO_DROPPED_HFP_CONNECTED("SCO dropped while HFP connected"),
         FULL_HFP_DISCONNECT("Full HFP disconnect"),
