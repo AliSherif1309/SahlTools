@@ -779,4 +779,12 @@
     <string name="bt_copy_log">نسخ سجل التشخيص</string>
     <string name="bt_clear_log">مسح</string>
     <string name="bt_perm_required">إذن الاتصال بالبلوتوث مطلوب لحماية مكالمات السماعة</string>
+    <string name="bt_picker_title">اختر سماعة مقترنة</string>
+    <string name="bt_picker_subtitle">اختر سماعتك لتفعيل الحماية التلقائية لصوت المكالمات.</string>
+    <string name="bt_picker_connected">متصل</string>
+    <string name="bt_picker_show_all">إظهار جميع الأجهزة المقترنة</string>
+    <string name="bt_picker_show_audio_only">إظهار السماعات الصوتية فقط</string>
+    <string name="bt_picker_empty_audio">لم يتم العثور على سماعات صوتية ضمن الأجهزة المقترنة. اضغط أدناه لعرض جميع أجهزة البلوتوث المقترنة.</string>
+    <string name="bt_picker_empty_all">لا توجد أجهزة بلوتوث مقترنة. قم بإقران سماعتك من إعدادات البلوتوث في أندرويد أولًا.</string>
+    <string name="bt_picker_open_bt_settings">فتح إعدادات البلوتوث</string>
 </resources>

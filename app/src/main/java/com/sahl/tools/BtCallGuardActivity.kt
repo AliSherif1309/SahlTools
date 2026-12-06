@@ -3,10 +3,15 @@ package com.sahl.tools
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Dialog
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanFilter
 import android.companion.AssociationInfo
 import android.companion.AssociationRequest
 import android.companion.BluetoothDeviceFilter
+import android.companion.BluetoothLeDeviceFilter
 import android.companion.CompanionDeviceManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -14,9 +19,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.IntentSender
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,8 +34,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -33,6 +46,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 
 /**
  * UI screen for BT Call Guard:
@@ -55,6 +69,8 @@ class BtCallGuardActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var pendingPermAction = PendingPermAction.NONE
     private var receiverRegistered = false
+    private var pendingSelectedMac: String? = null
+    private var pendingSelectedName: String? = null
 
     // Hero / Auto-Arm views
     private lateinit var heroStatusTitle: TextView
@@ -403,7 +419,7 @@ class BtCallGuardActivity : Activity() {
                 heroStatusTitle.text = getString(R.string.bt_status_armed_idle)
                 heroStatusSub.text = getString(
                     R.string.bt_status_armed_idle_sub,
-                    boundName ?: boundMac,
+                    boundName ?: getString(R.string.bt_headset_generic),
                 )
                 styleBadge(heroStatusBadge, getString(R.string.bt_badge_armed), getColor(R.color.emerald))
             }
@@ -496,11 +512,354 @@ class BtCallGuardActivity : Activity() {
             return
         }
 
-        val filter = BluetoothDeviceFilter.Builder().build()
-        val request = AssociationRequest.Builder()
-            .addDeviceFilter(filter)
-            .setSingleDevice(false)
+        showPairedHeadsetBottomSheet()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readBondedDeviceCandidates(): Pair<List<BtCallGuardLogic.BondedDeviceCandidate>, Map<String, BluetoothDevice>> {
+        val btManager = getSystemService(BluetoothManager::class.java)
+        val bonded = try {
+            btManager?.adapter?.bondedDevices?.toList().orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (bonded.isEmpty()) return emptyList<BtCallGuardLogic.BondedDeviceCandidate>() to emptyMap()
+
+        val am = getSystemService(AudioManager::class.java)
+        val commMacs = HashSet<String>()
+        val commNames = HashSet<String>()
+        val connectedAudioMacs = HashSet<String>()
+        val connectedAudioNames = HashSet<String>()
+
+        if (am != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val commDevices = try {
+                    am.availableCommunicationDevices
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                for (info in commDevices) {
+                    if (!BtAudioHelper.isBluetoothCommDevice(info)) continue
+                    BtCallGuardLogic.normalizeMac(info.address)?.takeIf { it != "00:00:00:00:00:00" }?.let {
+                        commMacs.add(it)
+                    }
+                    info.productName?.toString()?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let {
+                        commNames.add(it)
+                    }
+                }
+            }
+            val outputs = try {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            } catch (_: Throwable) {
+                emptyArray()
+            }
+            for (info in outputs) {
+                val isBtAudio = info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    info.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                if (!isBtAudio) continue
+                BtCallGuardLogic.normalizeMac(info.address)?.takeIf { it != "00:00:00:00:00:00" }?.let {
+                    connectedAudioMacs.add(it)
+                }
+                info.productName?.toString()?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let {
+                    connectedAudioNames.add(it)
+                }
+            }
+        }
+
+        val candidates = ArrayList<BtCallGuardLogic.BondedDeviceCandidate>(bonded.size)
+        val deviceMap = LinkedHashMap<String, BluetoothDevice>(bonded.size)
+
+        for (device in bonded) {
+            val mac = BtCallGuardLogic.normalizeMac(device.address) ?: continue
+            deviceMap[mac] = device
+            val alias = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) device.alias else null
+            } catch (_: Throwable) {
+                null
+            }
+            val name = try {
+                device.name
+            } catch (_: Throwable) {
+                null
+            }
+            val isAudioClass = try {
+                device.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
+            } catch (_: Throwable) {
+                false
+            }
+            val aliasLower = alias?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            val nameLower = name?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            val inComm = mac in commMacs ||
+                (aliasLower != null && aliasLower in commNames) ||
+                (nameLower != null && nameLower in commNames)
+            val connectedAudio = inComm ||
+                mac in connectedAudioMacs ||
+                (aliasLower != null && aliasLower in connectedAudioNames) ||
+                (nameLower != null && nameLower in connectedAudioNames)
+
+            candidates.add(
+                BtCallGuardLogic.BondedDeviceCandidate(
+                    macAddress = mac,
+                    alias = alias,
+                    name = name,
+                    isAudioClass = isAudioClass,
+                    isInAvailableCommDevices = inComm,
+                    isConnectedAudio = connectedAudio,
+                )
+            )
+        }
+        return candidates to deviceMap
+    }
+
+    private fun showPairedHeadsetBottomSheet() {
+        val genericLabel = getString(R.string.bt_headset_generic)
+        val (candidates, deviceMap) = readBondedDeviceCandidates()
+        val audioItems = BtCallGuardLogic.prepareBondedDevicesForPicker(
+            candidates = candidates,
+            includeNonAudio = false,
+            fallbackLabel = genericLabel,
+        )
+        val allItems = BtCallGuardLogic.prepareBondedDevicesForPicker(
+            candidates = candidates,
+            includeNonAudio = true,
+            fallbackLabel = genericLabel,
+        )
+        val hasHiddenNonAudio = allItems.size > audioItems.size
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val sheetRadius = dp(26).toFloat()
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.card))
+                cornerRadii = floatArrayOf(sheetRadius, sheetRadius, sheetRadius, sheetRadius, 0f, 0f, 0f, 0f)
+                setStroke(dp(1), getColor(R.color.line))
+            }
+            setPadding(dp(18), dp(12), dp(18), dp(22))
+        }
+
+        // Drag handle pill
+        sheet.addView(
+            View(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(3).toFloat()
+                    setColor(getColor(R.color.line))
+                }
+            },
+            LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(12)
+            }
+        )
+
+        sheet.addView(label(getString(R.string.bt_picker_title), 19f, R.color.emerald, true))
+        sheet.addView(
+            label(getString(R.string.bt_picker_subtitle), 13f, R.color.sub).apply {
+                setPadding(0, dp(4), 0, dp(14))
+            }
+        )
+
+        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val maxScrollHeight = (resources.displayMetrics.heightPixels * 0.52f).toInt().coerceAtLeast(dp(220))
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(maxScrollHeight, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, capped)
+            }
+        }.apply {
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(listContainer, ViewGroup.LayoutParams(-1, -2))
+        }
+        sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+
+        var showAll = false
+        var toggleBtn: Button? = null
+
+        fun renderList() {
+            listContainer.removeAllViews()
+            val items = if (showAll) allItems else audioItems
+            when {
+                allItems.isEmpty() -> {
+                    listContainer.addView(
+                        label(getString(R.string.bt_picker_empty_all), 13.5f, R.color.sub).apply {
+                            setPadding(dp(4), dp(6), dp(4), dp(14))
+                        }
+                    )
+                    listContainer.addView(
+                        sahlButton(getString(R.string.bt_picker_open_bt_settings), SahlButtonStyle.PRIMARY) {
+                            dialog.dismiss()
+                            try {
+                                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                            } catch (_: Throwable) {
+                            }
+                        },
+                        LinearLayout.LayoutParams(-1, -2)
+                    )
+                }
+                items.isEmpty() -> {
+                    listContainer.addView(
+                        label(getString(R.string.bt_picker_empty_audio), 13.5f, R.color.sub).apply {
+                            setPadding(dp(4), dp(6), dp(4), dp(10))
+                        }
+                    )
+                }
+                else -> {
+                    for ((idx, item) in items.withIndex()) {
+                        val rowBg = GradientDrawable().apply {
+                            cornerRadius = dp(16).toFloat()
+                            setColor(getColor(R.color.bg))
+                            setStroke(dp(1), getColor(if (item.isConnected) R.color.emerald else R.color.line))
+                        }
+                        val rowMask = GradientDrawable().apply {
+                            cornerRadius = dp(16).toFloat()
+                            setColor(Color.WHITE)
+                        }
+                        val row = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            background = RippleDrawable(ColorStateList.valueOf(getColor(R.color.ripple)), rowBg, rowMask)
+                            setPadding(dp(12), dp(11), dp(12), dp(11))
+                            setOnClickListener {
+                                dialog.dismiss()
+                                val btDevice = deviceMap[item.macAddress]
+                                if (btDevice != null) {
+                                    associateSelectedHeadset(btDevice, item.displayName)
+                                } else {
+                                    Toast.makeText(this@BtCallGuardActivity, R.string.bt_pair_failed, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+
+                        row.addView(
+                            ImageView(this).apply {
+                                setImageResource(R.drawable.ic_bt_headset)
+                                setColorFilter(getColor(if (item.isAudioHeadset) R.color.emerald else R.color.sub))
+                            },
+                            LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(12) }
+                        )
+
+                        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                        textCol.addView(
+                            label(item.displayName, 15f, R.color.text, true).apply {
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                            }
+                        )
+                        textCol.addView(
+                            label(item.macAddress, 11.5f, R.color.sub).apply {
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                                setPadding(0, dp(2), 0, 0)
+                            }
+                        )
+                        row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+
+                        if (item.isConnected) {
+                            val pill = label(getString(R.string.bt_picker_connected), 11f, R.color.card, true).apply {
+                                setTextColor(Color.WHITE)
+                                maxLines = 1
+                                isSingleLine = true
+                                setPadding(dp(9), dp(3), dp(9), dp(3))
+                                background = GradientDrawable().apply {
+                                    cornerRadius = dp(10).toFloat()
+                                    setColor(getColor(R.color.ok))
+                                }
+                            }
+                            row.addView(pill, LinearLayout.LayoutParams(-2, -2))
+                        }
+
+                        listContainer.addView(
+                            row,
+                            LinearLayout.LayoutParams(-1, -2).apply {
+                                if (idx < items.lastIndex) bottomMargin = dp(8)
+                            }
+                        )
+                    }
+                }
+            }
+            toggleBtn?.text = getString(if (showAll) R.string.bt_picker_show_audio_only else R.string.bt_picker_show_all)
+        }
+
+        if (hasHiddenNonAudio) {
+            toggleBtn = sahlButton(getString(R.string.bt_picker_show_all), SahlButtonStyle.TEXT) {
+                showAll = !showAll
+                renderList()
+            }.apply {
+                textSize = 13f
+            }
+            sheet.addView(
+                toggleBtn,
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+            )
+        }
+
+        sheet.addView(
+            sahlButton(getString(R.string.hub_cancel), SahlButtonStyle.OUTLINED) {
+                dialog.dismiss()
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        )
+
+        renderList()
+
+        dialog.setContentView(sheet)
+        dialog.window?.let { w ->
+            w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        dialog.show()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun associateSelectedHeadset(selectedDevice: BluetoothDevice, displayName: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val cdm = getSystemService(CompanionDeviceManager::class.java)
+        if (cdm == null) {
+            Toast.makeText(this, R.string.bt_pair_unsupported, Toast.LENGTH_LONG).show()
+            return
+        }
+        val selectedAddress = BtCallGuardLogic.normalizeMac(selectedDevice.address)
+        if (selectedAddress == null) {
+            Toast.makeText(this, R.string.bt_pair_failed, Toast.LENGTH_LONG).show()
+            return
+        }
+
+        pendingSelectedMac = selectedAddress
+        pendingSelectedName = displayName
+
+        val requestBuilder = AssociationRequest.Builder()
+            .setSingleDevice(true)
+
+        val classicFilter = BluetoothDeviceFilter.Builder()
+            .setAddress(selectedAddress)
             .build()
+        requestBuilder.addDeviceFilter(classicFilter)
+
+        val deviceType = try {
+            selectedDevice.type
+        } catch (_: Throwable) {
+            BluetoothDevice.DEVICE_TYPE_UNKNOWN
+        }
+        if (deviceType == BluetoothDevice.DEVICE_TYPE_LE || deviceType == BluetoothDevice.DEVICE_TYPE_DUAL) {
+            try {
+                val scanFilter = ScanFilter.Builder()
+                    .setDeviceAddress(selectedAddress)
+                    .build()
+                val leFilter = BluetoothLeDeviceFilter.Builder()
+                    .setScanFilter(scanFilter)
+                    .build()
+                requestBuilder.addDeviceFilter(leFilter)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val request = requestBuilder.build()
 
         val callback = object : CompanionDeviceManager.Callback() {
             override fun onAssociationPending(intentSender: IntentSender) {
@@ -529,6 +888,8 @@ class BtCallGuardActivity : Activity() {
 
             override fun onFailure(error: CharSequence?) {
                 runOnUiThread {
+                    pendingSelectedMac = null
+                    pendingSelectedName = null
                     val msg = error?.toString()?.takeIf { it.isNotBlank() }
                         ?: getString(R.string.bt_pair_failed)
                     Toast.makeText(this@BtCallGuardActivity, msg, Toast.LENGTH_LONG).show()
@@ -544,6 +905,8 @@ class BtCallGuardActivity : Activity() {
                 cdm.associate(request, callback, handler)
             }
         } catch (_: Throwable) {
+            pendingSelectedMac = null
+            pendingSelectedName = null
             Toast.makeText(this, R.string.bt_pair_failed, Toast.LENGTH_LONG).show()
         }
     }
@@ -553,8 +916,23 @@ class BtCallGuardActivity : Activity() {
             startIntentSenderForResult(sender, REQ_COMPANION_SELECT, null, 0, 0, 0)
         } catch (_: Throwable) {
             runOnUiThread {
+                pendingSelectedMac = null
+                pendingSelectedName = null
                 Toast.makeText(this, R.string.bt_pair_failed, Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun lookupBondedDisplayName(mac: String): String? {
+        if (!BtAudioHelper.hasBluetoothConnectPermission(this)) return null
+        return try {
+            val bonded = getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices.orEmpty()
+            val match = bonded.firstOrNull { BtCallGuardLogic.normalizeMac(it.address) == mac } ?: return null
+            val alias = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) match.alias else null
+            alias?.trim()?.takeIf { it.isNotEmpty() } ?: match.name?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -563,13 +941,24 @@ class BtCallGuardActivity : Activity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val normalized = BtCallGuardLogic.normalizeMac(mac) ?: return
 
+        val preferredName = if (pendingSelectedMac == normalized) pendingSelectedName else null
+        pendingSelectedMac = null
+        pendingSelectedName = null
+
+        val resolvedName = BtCallGuardLogic.resolvePersistedHeadsetName(
+            preferredName = preferredName ?: lookupBondedDisplayName(normalized),
+            callbackName = name,
+            macAddress = normalized,
+            fallbackLabel = getString(R.string.bt_headset_generic),
+        )
+
         // Clean up any previous bound headset before binding the new one
         val previousMac = BtCallGuardPrefs.boundMac(this)
         if (previousMac != null && previousMac != normalized) {
             unbindCurrentHeadset(stopServiceIfAuto = false)
         }
 
-        BtCallGuardPrefs.saveBoundHeadset(this, normalized, name, associationId)
+        BtCallGuardPrefs.saveBoundHeadset(this, normalized, resolvedName, associationId)
         val cdm = getSystemService(CompanionDeviceManager::class.java)
         try {
             cdm?.startObservingDevicePresence(normalized)
@@ -578,11 +967,11 @@ class BtCallGuardActivity : Activity() {
 
         // If the headset is already connected right now, arm the passive guard immediately
         if (BtAudioHelper.isAnyBluetoothHeadsetConnected(this) && !BtCallGuardState.isServiceRunning) {
-            BtCallGuardService.startAuto(this, name)
+            BtCallGuardService.startAuto(this, resolvedName)
         }
         Toast.makeText(
             this,
-            getString(R.string.bt_pair_success, name ?: normalized),
+            getString(R.string.bt_pair_success, resolvedName),
             Toast.LENGTH_LONG,
         ).show()
         refreshUi()
@@ -716,7 +1105,12 @@ class BtCallGuardActivity : Activity() {
     @SuppressLint("MissingPermission")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_COMPANION_SELECT || resultCode != RESULT_OK || data == null) return
+        if (requestCode != REQ_COMPANION_SELECT) return
+        if (resultCode != RESULT_OK || data == null) {
+            pendingSelectedMac = null
+            pendingSelectedName = null
+            return
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val assoc = data.getParcelableExtra(
@@ -740,7 +1134,12 @@ class BtCallGuardActivity : Activity() {
         if (btDevice != null) {
             val mac = btDevice.address
             val name = try {
-                if (BtAudioHelper.hasBluetoothConnectPermission(this)) btDevice.name else null
+                if (BtAudioHelper.hasBluetoothConnectPermission(this)) {
+                    val alias = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) btDevice.alias else null
+                    alias?.trim()?.takeIf { it.isNotEmpty() } ?: btDevice.name
+                } else {
+                    null
+                }
             } catch (_: Throwable) {
                 null
             }
