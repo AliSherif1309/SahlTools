@@ -384,7 +384,7 @@ class FloatingNotesService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Tools.foreground(this, "notes", 14, title = getString(R.string.fn_running), icon = R.drawable.ic_note)
+        Tools.foreground(this, "notes", 14, title = getString(R.string.fn_running), icon = R.drawable.ic_sahl_notif_note)
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY

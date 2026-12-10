@@ -544,7 +544,7 @@ class AutoFreezeService : Service() {
     }
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
-        Tools.foreground(this, Tools.SCREEN, 15, title = getString(R.string.fr_auto_running), icon = R.drawable.ic_freeze)
+        Tools.foreground(this, Tools.SCREEN, 15, title = getString(R.string.fr_auto_running), icon = R.drawable.ic_sahl_notif_freeze)
         if (i?.action == "stop") { h.removeCallbacks(job); job.run() }
         return START_NOT_STICKY
     }

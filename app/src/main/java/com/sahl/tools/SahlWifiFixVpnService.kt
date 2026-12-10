@@ -293,7 +293,7 @@ class SahlWifiFixVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Builder(this, "tools")
-            .setSmallIcon(R.drawable.ic_wifi)
+            .setSmallIcon(R.drawable.ic_sahl_notif_wifi)
             .setColor(SahlNotif.EMERALD)
             .setContentTitle(getString(R.string.wf_notif_title))
             .setContentText(text)
