@@ -476,7 +476,7 @@ class BtCallGuardService : Service() {
             getString(R.string.bt_notif_body_standby)
         }
         return SahlNotif.apply(this, Notification.Builder(this, CHANNEL_ID))
-            .setSmallIcon(R.drawable.ic_bt_headset)
+            .setSmallIcon(R.drawable.ic_sahl_notif_bt)
             .setContentTitle(getString(R.string.bt_notif_title))
             .setContentText(body)
             .setContentIntent(openPending)
