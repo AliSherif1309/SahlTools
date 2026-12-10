@@ -859,4 +859,21 @@ Password: %2$s</string>
     <string name="bt_picker_empty_audio">No audio headsets found among paired devices. Tap below to view all paired Bluetooth devices.</string>
     <string name="bt_picker_empty_all">No paired Bluetooth devices found. Pair your headset in Android Bluetooth settings first.</string>
     <string name="bt_picker_open_bt_settings">Open Bluetooth Settings</string>
+    <string name="union_phone">Phone</string>
+    <string name="union_contacts">Contacts</string>
+    <string name="union_messages">Messages</string>
+    <string name="union_camera">Camera</string>
+    <string name="union_gallery">Gallery</string>
+    <string name="union_adhan">Adhan</string>
+    <string name="union_tasks">Tasks</string>
+    <string name="union_voice">Voice</string>
+    <string name="union_tools">Tools</string>
+    <string name="union_pdf">PDF</string>
+    <string name="union_files">Files</string>
+    <string name="union_home">Theme</string>
+    <string name="union_qibla">Qibla</string>
+    <string name="union_sync">Sync</string>
+    <string name="union_timer">Timer</string>
+    <string name="union_title">Sahl Union</string>
+    <string name="union_empty">No other Sahl apps installed</string>
 </resources>

@@ -4,6 +4,9 @@
     <permission android:name="com.sahl.permission.UNION" android:label="Sahl apps" android:protectionLevel="signature" />
     <uses-permission android:name="com.sahl.permission.UNION" />
     <queries>
+        <intent><action android:name="com.sahl.action.UNION_APP" /></intent>
+        <package android:name="com.sahl.tasks" />
+        <package android:name="com.sahl.voice" />
         <package android:name="com.aly.sahlpdf" />
         <package android:name="com.sahl.pdf" />
         <package android:name="com.sahl.home" />
@@ -61,6 +64,12 @@
     <application android:name=".SahlApp" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true" android:theme="@style/SahlTheme">
         <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="com.sahl.action.UNION_APP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="com.sahl.union.short_label" android:resource="@string/union_tools" />
+            <meta-data android:name="com.sahl.union.order" android:value="80" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
