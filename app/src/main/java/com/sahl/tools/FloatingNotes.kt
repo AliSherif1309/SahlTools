@@ -322,17 +322,24 @@ class NoteReminderReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val title = note.title.ifBlank { note.body.lineSequence().firstOrNull()?.take(60) ?: context.getString(R.string.fn_t) }
-        val body = note.body.ifBlank { context.getString(R.string.fn_reminder) }
+        val body = note.body.ifBlank { context.getString(R.string.fn_reminder) }.take(200)
+        val builder = SahlNotif.apply(context, Notification.Builder(context, "notes_reminder"))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+        SahlNotifCard.applyNoteReminder(
+            ctx = context,
+            b = builder,
+            collapsedTitle = title,
+            collapsedSubtitle = body,
+            expandedHeaderTitle = context.getString(R.string.fn_t),
+            pill = context.getString(R.string.fn_reminder),
+            panelTitle = title,
+            panelBody = body
+        )
         try {
-            nm.notify(
-                req,
-                SahlNotif.apply(context, Notification.Builder(context, "notes_reminder"))
-                    .setContentTitle(title)
-                    .setContentText(body.take(200))
-                    .setContentIntent(openPi)
-                    .setAutoCancel(true)
-                    .build()
-            )
+            nm.notify(req, builder.build())
         } catch (_: SecurityException) {}
     }
 }

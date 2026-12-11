@@ -876,4 +876,9 @@ Password: %2$s</string>
     <string name="union_timer">Timer</string>
     <string name="union_title">Sahl Union</string>
     <string name="union_empty">No other Sahl apps installed</string>
+    <string name="notif_pill_active">Active</string>
+    <string name="sg_notif_pill">Scam Alert</string>
+    <string name="sg_notif_sender">Sender: %1$s</string>
+    <string name="dg_notif_pill_count">%1$d new</string>
+    <string name="dg_notif_pill_clear">Caught up</string>
 </resources>

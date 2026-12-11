@@ -730,6 +730,16 @@ object DigestScheduler {
         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt, pi)
     }
 
+    private fun formatPreviewLine(item: DigestItem): String {
+        val preview = item.title.ifBlank { item.body }.ifBlank { item.appName }
+        val line = if (item.title.isNotBlank() && item.body.isNotBlank()) {
+            "${item.appName}: ${item.title} — ${item.body}"
+        } else {
+            "${item.appName}: $preview"
+        }
+        return line.take(140)
+    }
+
     fun flushQuietBatch(c: Context) {
         val prefs = Tools.prefs(c)
         val count = prefs.getInt("dg_batched_count", 0)
@@ -743,16 +753,34 @@ object DigestScheduler {
             c, REQ_OPEN, Intent(c, DigestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val title = c.getString(R.string.dg_batch_title, count)
+        val body = c.getString(R.string.dg_batch_body)
+        val previewLines = DigestStore.get(c)
+            .forDay(DigestStore.todayKey())
+            .filter { it.isToCheck }
+            .take(3)
+            .map { formatPreviewLine(it) }
+        val overflow = if (count > previewLines.size && previewLines.isNotEmpty()) {
+            c.getString(R.string.dg_notif_more, count - previewLines.size)
+        } else {
+            null
+        }
+        val b = SahlNotif.apply(c, Notification.Builder(c, CHANNEL_ID))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+        SahlNotifCard.applyDigest(
+            ctx = c,
+            b = b,
+            title = title,
+            subtitle = body,
+            pill = c.getString(R.string.dg_notif_pill_count, count),
+            previewLines = previewLines,
+            overflowText = overflow
+        )
         try {
-            nm.notify(
-                NOTIF_ID + 1,
-                SahlNotif.apply(c, Notification.Builder(c, CHANNEL_ID))
-                    .setContentTitle(c.getString(R.string.dg_batch_title, count))
-                    .setContentText(c.getString(R.string.dg_batch_body))
-                    .setContentIntent(openPi)
-                    .setAutoCancel(true)
-                    .build()
-            )
+            nm.notify(NOTIF_ID + 1, b.build())
         } catch (_: SecurityException) {}
     }
 
@@ -796,18 +824,12 @@ object DigestScheduler {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val style = Notification.InboxStyle().setSummaryText(summary)
-        for (item in items.take(5)) {
-            val preview = item.title.ifBlank { item.body }.ifBlank { item.appName }
-            val line = if (item.title.isNotBlank() && item.body.isNotBlank()) {
-                "${item.appName}: ${item.title} — ${item.body}"
-            } else {
-                "${item.appName}: $preview"
-            }
-            style.addLine(line.take(140))
-        }
-        if (items.size > 5) {
-            style.addLine(c.getString(R.string.dg_notif_more, items.size - 5))
+        val previewLines = items.take(3).map { formatPreviewLine(it) }
+        val overflow = if (items.size > 3) c.getString(R.string.dg_notif_more, items.size - 3) else null
+        val pill = if (counts.toCheck > 0) {
+            c.getString(R.string.dg_notif_pill_count, counts.toCheck)
+        } else {
+            c.getString(R.string.dg_notif_pill_clear)
         }
 
         val b = SahlNotif.apply(c, Notification.Builder(c, CHANNEL_ID))
@@ -815,7 +837,15 @@ object DigestScheduler {
             .setContentText(summary)
             .setContentIntent(openPi)
             .setAutoCancel(true)
-            .setStyle(style)
+        SahlNotifCard.applyDigest(
+            ctx = c,
+            b = b,
+            title = title,
+            subtitle = summary,
+            pill = pill,
+            previewLines = previewLines,
+            overflowText = overflow
+        )
 
         if (counts.toCheck > 0) {
             val markAllPi = PendingIntent.getBroadcast(

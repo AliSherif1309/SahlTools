@@ -243,15 +243,29 @@ object ScamGuard {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val topReason = assessment.reasons.firstOrNull()?.title(c) ?: c.getString(R.string.sg_alert_default)
+        val title = c.getString(R.string.sg_alert_title, sender)
+        val subtitle = "$topReason (${assessment.score}/100)"
+        val allReasons = assessment.reasons.joinToString(" · ") { it.title(c) }.ifBlank { topReason }
+        val pill = "${c.getString(R.string.sg_notif_pill)} · ${assessment.score}/100"
+        val senderLine = c.getString(R.string.sg_notif_sender, sender)
+        val builder = SahlNotif.apply(c, Notification.Builder(c, "scam_guard"))
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+        SahlNotifCard.applyScamAlert(
+            ctx = c,
+            b = builder,
+            title = title,
+            subtitle = subtitle,
+            pill = pill,
+            senderLine = senderLine,
+            reasonBody = allReasons
+        )
         try {
             nm.notify(
                 4210 + (System.currentTimeMillis() % 40).toInt(),
-                SahlNotif.apply(c, Notification.Builder(c, "scam_guard"))
-                    .setContentTitle(c.getString(R.string.sg_alert_title, sender))
-                    .setContentText("$topReason (${assessment.score}/100)")
-                    .setContentIntent(open)
-                    .setAutoCancel(true)
-                    .build()
+                builder.build()
             )
         } catch (_: SecurityException) {}
     }
