@@ -102,11 +102,24 @@ object Tools {
         nm.createNotificationChannel(NotificationChannel("tools", s.getString(R.string.channel), NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(s, id, Intent(s, s.javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(s, 0, Intent(s, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(s, "tools").setSmallIcon(icon ?: R.drawable.ic_sahl_notif).setColor(SahlNotif.EMERALD)
-            .setContentTitle(title ?: (s.getString(title(k)) + " " + s.getString(R.string.running)))
-            .setContentIntent(open).setOngoing(true)
+        val resolvedTitle = title ?: (s.getString(title(k)) + " " + s.getString(R.string.running))
+        val sub = s.getString(R.string.channel)
+        val builder = Notification.Builder(s, "tools")
+            .setSmallIcon(icon ?: R.drawable.ic_sahl_notif)
+            .setColor(SahlNotif.EMERALD)
+            .setContentTitle(resolvedTitle)
+            .setContentText(sub)
+            .setContentIntent(open)
+            .setOngoing(true)
             .addAction(Notification.Action.Builder(null, s.getString(actionLabel), stop).build())
-            .build()
+        SahlNotifCard.applyOngoingTool(
+            ctx = s,
+            b = builder,
+            title = resolvedTitle,
+            subtitle = sub,
+            pill = s.getString(R.string.notif_pill_active)
+        )
+        val n = builder.build()
         if (Build.VERSION.SDK_INT >= 34) s.startForeground(id, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else s.startForeground(id, n)
     }

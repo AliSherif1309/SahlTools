@@ -876,4 +876,9 @@
     <string name="hub_chk_call_role_d">يستخدمه حارس المكالمات لفحص المكالمات المزعجة</string>
     <string name="hub_chk_browser_role">دور المتصفح أو فاتح الروابط</string>
     <string name="hub_chk_browser_role_d">يستخدمه منظّف الروابط لفحص كل رابط تضغط عليه</string>
+    <string name="notif_pill_active">نشط</string>
+    <string name="sg_notif_pill">تحذير احتيال</string>
+    <string name="sg_notif_sender">المرسل: %1$s</string>
+    <string name="dg_notif_pill_count">%1$d جديد</string>
+    <string name="dg_notif_pill_clear">لا جديد</string>
 </resources>
