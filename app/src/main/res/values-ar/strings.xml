@@ -337,6 +337,8 @@
     <string name="cg_add_block">احظر هذا الرقم دائمًا</string>
     <string name="cg_add_allow">اسمح لهذا الرقم دائمًا</string>
     <string name="cg_call_back">معاودة الاتصال</string>
+    <string name="cg_save_contact">حفظ جهة اتصال</string>
+    <string name="cg_silenced_label">مكالمة صامتة</string>
     <string name="cg_lookup">ابحث عن الرقم في الإنترنت</string>
     <string name="cg_n_blocked">تم حظر مكالمة من %1$s</string>
     <string name="cg_n_silenced">تم كتم مكالمة من %1$s</string>
@@ -350,7 +352,7 @@
     <string name="cg_r_repeat">اتصل مرتين خلال ٥ دقائق — تم السماح</string>
     <string name="cg_r_spoofed">فشل الرقم في فحص الشبكة (مزيّف)</string>
     <string name="cg_r_foreign">رقم دولي</string>
-    <string name="cg_r_unknown">ليس في جهات الاتصال</string>
+    <string name="cg_r_unknown">غير محفوظ في جهات الاتصال</string>
     <string name="search_tools">ابحث في الأدوات… (مثل واي فاي، تجميد، رابط)</string>
     <string name="search_none">لا توجد أداة تطابق بحثك</string>
     <string name="sec_quick">مفاتيح سريعة</string>

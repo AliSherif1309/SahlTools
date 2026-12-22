@@ -189,14 +189,51 @@ class SahlCallScreening : CallScreeningService() {
         nm.createNotificationChannel(Sahl.silentCallChannel(this, "calls_silenced", getString(R.string.cg_ch_silenced)))
         val launch = packageManager.getLaunchIntentForPackage("com.sahl.phone") ?: Intent(this, CallGuardActivity::class.java)
         val open = PendingIntent.getActivity(this, 22, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        nm.notify(2200 + (System.currentTimeMillis() % 50).toInt(), SahlNotif.apply(this, Notification.Builder(this, "calls_silenced"))
+        val fallbackNumber = getString(R.string.cg_hidden)
+        val displayNumber = SahlNotifCard.formatPhoneNumberLtr(number, fallbackNumber)
+        val statusLabel = getString(R.string.cg_silenced_label)
+        val reasonText = getString(reason)
+        val notifId = 2200 + (System.currentTimeMillis() % 50).toInt()
+
+        val builder = SahlNotifCard.applySilencedCall(
+            ctx = this,
+            b = SahlNotif.apply(this, Notification.Builder(this, "calls_silenced")),
+            statusLabel = statusLabel,
+            rawNumber = number,
+            fallbackNumber = fallbackNumber,
+            reason = reasonText
+        )
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentTitle(getString(R.string.cg_n_silenced_incoming, number ?: getString(R.string.cg_hidden)))
-            .setContentText(getString(reason))
+            .setContentTitle(getString(R.string.cg_n_silenced_incoming, displayNumber))
+            .setContentText(reasonText)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .build())
+
+        if (SahlNotifCard.isDialableNumber(number)) {
+            val cleanNumber = number!!.trim()
+            val callBackIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanNumber"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val callBackPending = PendingIntent.getActivity(
+                this,
+                notifId * 10 + 1,
+                callBackIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val saveContactIntent = Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI)
+                .putExtra(ContactsContract.Intents.Insert.PHONE, cleanNumber)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val saveContactPending = PendingIntent.getActivity(
+                this,
+                notifId * 10 + 2,
+                saveContactIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(Notification.Action.Builder(null, getString(R.string.cg_call_back), callBackPending).build())
+            builder.addAction(Notification.Action.Builder(null, getString(R.string.cg_save_contact), saveContactPending).build())
+        }
+
+        nm.notify(notifId, builder.build())
     }
 }
 

@@ -1,0 +1,152 @@
+name: Manual Release (Zero Quota)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "Re-upload APK even if tag v<versionName> already exists"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Sign & Publish APK
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Read version and check existing release
+        id: version
+        env:
+          FORCE_RELEASE: ${{ inputs.force_release }}
+        run: |
+          VERSION_NAME=$(grep -m1 -E '^\s*versionName\s*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -m1 -E '^\s*versionCode\s*=' app/build.gradle.kts | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Failed to parse versionName/versionCode from app/build.gradle.kts"
+            exit 1
+          fi
+          TAG="v${VERSION_NAME}"
+          APK_NAME="SahlTools-v${VERSION_NAME}.apk"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Parsed versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, tag=${TAG}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            if [ "${FORCE_RELEASE}" != "true" ]; then
+              echo "Release ${TAG} already exists and force_release is false; skipping build."
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release ${TAG} already exists, but force_release=true; rebuilding and replacing asset."
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download proofreader word list
+        if: steps.version.outputs.should_build == 'true'
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fSL --retry 3 https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_50k.txt -o app/src/main/assets/en_words.txt
+          wc -l app/src/main/assets/en_words.txt
+
+      - name: Set up Java 17 (no cache)
+        if: steps.version.outputs.should_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Decode signing keystore
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ]; then
+            echo "::error::Missing KEYSTORE_B64 or KEYSTORE_PASS secret."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Install Gradle 8.9 (no cache) and build release APK
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleRelease --no-daemon
+          else
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o "$RUNNER_TEMP/gradle-8.9-bin.zip"
+            unzip -q "$RUNNER_TEMP/gradle-8.9-bin.zip" -d "$RUNNER_TEMP"
+            "$RUNNER_TEMP/gradle-8.9/bin/gradle" assembleRelease --no-daemon
+          fi
+
+      - name: Align, sign if needed, and verify APK
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          APK_NAME: ${{ steps.version.outputs.apk_name }}
+        run: |
+          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::No Android build-tools found in ${ANDROID_HOME}/build-tools"
+            exit 1
+          fi
+          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          if ls app/build/outputs/apk/release/*-unsigned.apk >/dev/null 2>&1; then
+            UNSIGNED_APK=$(ls app/build/outputs/apk/release/*-unsigned.apk | head -n 1)
+            ALIGNED_APK="$RUNNER_TEMP/aligned.apk"
+            "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "$APKSIGNER" sign \
+              --ks "$RUNNER_TEMP/release.keystore" \
+              --ks-pass "env:KEYSTORE_PASS" \
+              --ks-key-alias "sahl" \
+              --key-pass "env:KEYSTORE_PASS" \
+              --out "$APK_NAME" \
+              "$ALIGNED_APK"
+          else
+            SIGNED_APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+            cp "$SIGNED_APK" "$APK_NAME"
+          fi
+
+          "$APKSIGNER" verify --verbose "$APK_NAME"
+          sha256sum "$APK_NAME" > SHA256SUMS.txt
+
+      - name: Publish to GitHub Releases
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APK_NAME: ${{ steps.version.outputs.apk_name }}
+          RELEASE_EXISTS: ${{ steps.version.outputs.exists }}
+        run: |
+          if [ "${RELEASE_EXISTS}" = "true" ]; then
+            gh release upload "${TAG}" "${APK_NAME}" SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" "${APK_NAME}" SHA256SUMS.txt \
+              --title "Sahl Tools v${VERSION_NAME}" \
+              --notes "[skip ci] Remote signed release from main."
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/gradle-8.9-bin.zip" "$RUNNER_TEMP/aligned.apk"

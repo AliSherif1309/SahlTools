@@ -355,6 +355,8 @@ Password: %2$s</string>
     <string name="cg_add_block">Always block this number</string>
     <string name="cg_add_allow">Always allow this number</string>
     <string name="cg_call_back">Call back</string>
+    <string name="cg_save_contact">Save contact</string>
+    <string name="cg_silenced_label">Silenced call</string>
     <string name="cg_lookup">Search this number online</string>
     <string name="cg_n_blocked">Blocked call from %1$s</string>
     <string name="cg_n_silenced">Silenced call from %1$s</string>
