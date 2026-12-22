@@ -9,10 +9,9 @@ android {
         applicationId = "com.sahl.tools"
         minSdk = 26
         targetSdk = 35
-        // GitHub Actions run number becomes the version, so every release is newer
-        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionCode = run
-        versionName = "1.$run"
+        // Explicit version strictly above latest GitHub release (v1.80)
+        versionCode = 81
+        versionName = "1.81"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }

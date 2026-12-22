@@ -12,7 +12,29 @@ import android.widget.RemoteViews
  * and ongoing tool foreground notifications.
  */
 internal object SahlNotifCard {
+    const val EMERALD = 0xFF0B5D4B.toInt()
+    const val GOLD = 0xFFF5C84C.toInt()
     const val ALERT_CRIMSON = 0xFFD94A4A.toInt()
+
+    private const val LRI = '\u2066'
+    private const val PDI = '\u2069'
+
+    /**
+     * Formats a phone number with Unicode Left-to-Right Isolate markers so digits and a
+     * leading '+' never reverse in Arabic RTL layouts. Returns [fallback] when blank.
+     */
+    internal fun formatPhoneNumberLtr(rawNumber: String?, fallback: String): String {
+        val trimmed = rawNumber?.trim().orEmpty()
+        if (trimmed.isEmpty()) return fallback
+        val unwrapped = trimmed.trim { it == LRI || it == PDI }
+        return if (unwrapped.isEmpty()) fallback else "$LRI$unwrapped$PDI"
+    }
+
+    /** Returns true when a raw caller number is valid to expose in dial/save actions. */
+    internal fun isDialableNumber(rawNumber: String?): Boolean {
+        val trimmed = rawNumber?.trim().orEmpty()
+        return trimmed.any { it.isDigit() }
+    }
 
     private enum class EmeraldPill { NONE, GOLD, MINT }
 
@@ -107,6 +129,32 @@ internal object SahlNotifCard {
         }
 
         return b.setStyle(Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(collapsed)
+            .setCustomBigContentView(expanded)
+    }
+
+    fun applySilencedCall(
+        ctx: Context,
+        b: Notification.Builder,
+        statusLabel: String,
+        rawNumber: String?,
+        fallbackNumber: String,
+        reason: String
+    ): Notification.Builder {
+        val displayNumber = formatPhoneNumberLtr(rawNumber, fallbackNumber)
+        val collapsed = RemoteViews(ctx.packageName, R.layout.sahl_notif_collapsed_silenced_call).apply {
+            setTextViewText(R.id.sahl_notif_status, statusLabel)
+            setTextViewText(R.id.sahl_notif_number, displayNumber)
+            setOptionalText(R.id.sahl_notif_reason, reason)
+        }
+        val expanded = RemoteViews(ctx.packageName, R.layout.sahl_notif_expanded_silenced_call).apply {
+            setTextViewText(R.id.sahl_notif_status, statusLabel)
+            setTextViewText(R.id.sahl_notif_number, displayNumber)
+            setOptionalText(R.id.sahl_notif_reason, reason)
+        }
+
+        return b.setColor(EMERALD)
+            .setStyle(Notification.DecoratedCustomViewStyle())
             .setCustomContentView(collapsed)
             .setCustomBigContentView(expanded)
     }

@@ -706,46 +706,62 @@ class MainActivity : Activity() {
         sync()
     }
 
-    /** Checks GitHub for a newer version (Sahl Adhan way): gold card with notes, "Update now" downloads in the browser. */
+    /** Checks GitHub for a newer version (Sahl Maps/Adhan way): never swallows errors as UpToDate. */
     private fun checkUpdate(manual: Boolean = false) {
         if (manual) { updateBar.text = Updater.checkingText(this); updateBar.visibility = View.VISIBLE; updateBar.setOnClickListener(null) }
         Thread {
-            val r = Updater.fetchNewer()
+            val result = Updater.checkForUpdate()
             runOnUiThread {
-                if (r == null) {
-                    if (manual) {
-                        updateBar.text = Updater.upToDateText(this)
-                        Toast.makeText(this, Updater.upToDateText(this), Toast.LENGTH_LONG).show()
-                    } else updateBar.visibility = View.GONE
-                    return@runOnUiThread
-                }
-                val notes = if (r.notes.isNotBlank()) "\n" + r.notes else ""
-                updateBar.text = Updater.availableText(this, r) + notes + "\n\n⬇  " + Updater.updateNowText(this)
-                updateBar.visibility = View.VISIBLE
-                updateBar.setOnClickListener {
-                    Updater.downloadAndInstall(this, r)
-                    Toast.makeText(this, Updater.downloadingText(this), Toast.LENGTH_LONG).show()
-                }
-                if (!isFinishing && !isDestroyed) {
-                    val msg = label(
-                        r.notes.ifBlank { Updater.tr(this, "A new version of Sahl Tools is ready.", "إصدار جديد من أدوات سهل جاهز.") },
-                        14.5f,
-                        R.color.sub
-                    )
-                    sahlDialog(
-                        Updater.availableText(this, r),
-                        msg,
-                        Updater.tr(this, "Later", "لاحقًا") to { d -> d.dismiss() },
-                        Updater.updateNowText(this) to { d ->
-                            d.dismiss()
+                when (result) {
+                    is Updater.CheckResult.UpToDate -> {
+                        if (manual) {
+                            updateBar.text = Updater.upToDateText(this)
+                            Toast.makeText(this, Updater.upToDateText(this), Toast.LENGTH_LONG).show()
+                        } else {
+                            updateBar.visibility = View.GONE
+                        }
+                    }
+                    is Updater.CheckResult.Failed -> {
+                        if (manual) {
+                            val msg = Updater.failedText(this, result.reason)
+                            updateBar.text = msg
+                            updateBar.setOnClickListener { checkUpdate(true) }
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        } else {
+                            updateBar.visibility = View.GONE
+                        }
+                    }
+                    is Updater.CheckResult.UpdateAvailable -> {
+                        val r = result.release
+                        val notes = if (r.notes.isNotBlank()) "\n" + r.notes else ""
+                        updateBar.text = Updater.availableText(this, r) + notes + "\n\n" + Updater.updateNowText(this)
+                        updateBar.visibility = View.VISIBLE
+                        updateBar.setOnClickListener {
                             Updater.downloadAndInstall(this, r)
                             Toast.makeText(this, Updater.downloadingText(this), Toast.LENGTH_LONG).show()
                         }
-                    )
-                }
-                if (manual) {
-                    Toast.makeText(this, Updater.availableText(this, r), Toast.LENGTH_LONG).show()
-                    (updateBar.parent?.parent as? ScrollView)?.smoothScrollTo(0, 0)
+                        if (!isFinishing && !isDestroyed) {
+                            val msg = label(
+                                r.notes.ifBlank { Updater.tr(this, "A new version of Sahl Tools is ready.", "إصدار جديد من أدوات سهل جاهز.") },
+                                14.5f,
+                                R.color.sub
+                            )
+                            sahlDialog(
+                                Updater.availableText(this, r),
+                                msg,
+                                Updater.tr(this, "Later", "لاحقًا") to { d -> d.dismiss() },
+                                Updater.updateNowText(this) to { d ->
+                                    d.dismiss()
+                                    Updater.downloadAndInstall(this, r)
+                                    Toast.makeText(this, Updater.downloadingText(this), Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                        if (manual) {
+                            Toast.makeText(this, Updater.availableText(this, r), Toast.LENGTH_LONG).show()
+                            (updateBar.parent?.parent as? ScrollView)?.smoothScrollTo(0, 0)
+                        }
+                    }
                 }
             }
         }.start()
