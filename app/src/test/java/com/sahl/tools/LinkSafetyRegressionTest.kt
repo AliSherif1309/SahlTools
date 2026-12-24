@@ -33,6 +33,15 @@ class LinkSafetyRegressionTest {
         assertNull(BrandImpersonationMatcher.findMatch("example.com", "/qibber/login", null))
     }
 
+    @Test fun supportedBankAcronymsMatchOnlyAsWholeTokens() {
+        for (code in listOf("qib", "qnb", "cbq", "qibk", "dib", "adcb")) {
+            assertNotNull("$code should be detected as a delimited token",
+                BrandImpersonationMatcher.findMatch("$code-login.example.com", "/auth", null))
+            assertNull("$code must not match inside a longer token",
+                BrandImpersonationMatcher.findMatch("example.com", "/safe-$code-bankish/login", null))
+        }
+    }
+
     @Test fun signedAndHighEntropyQueryValuesAreNotScanned() {
         val query = "sig=qnb123&jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature&redirect=https%3A%2F%2Fsafe.example%2Fhome"
         assertNull(BrandImpersonationMatcher.findMatch("example.com", "/", query))
