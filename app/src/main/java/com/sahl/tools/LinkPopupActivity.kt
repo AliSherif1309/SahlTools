@@ -152,6 +152,22 @@ class LinkPopupActivity : Activity() {
         inspectUrl(first, resetHardened = true)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val input = intent.getStringExtra("url")
+            ?: intent.dataString
+            ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+            ?: return
+        val nextUrl = LinkCleaner.findUrl(input)
+        if (nextUrl == null) {
+            finish()
+            return
+        }
+        if (!::topBar.isInitialized) buildUi()
+        inspectUrl(nextUrl, resetHardened = true)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
@@ -604,7 +620,7 @@ class LinkPopupActivity : Activity() {
                 @Suppress("DEPRECATION")
                 intArrayOf(insets.systemWindowInsetTop, insets.systemWindowInsetBottom, insets.systemWindowInsetLeft, insets.systemWindowInsetRight)
             }
-            topBar.setPadding(dp(14) + leftInset, topBase + topInset, dp(14) + rightInset, topBar.paddingBottom)
+            topBar.setPadding(dp(14) + leftInset, topBase, dp(14) + rightInset, topBar.paddingBottom)
             bottomBar.setPadding(dp(14) + leftInset, bottomBar.paddingTop, dp(14) + rightInset, botBase + botInset)
             insets
         }
