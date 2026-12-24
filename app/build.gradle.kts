@@ -10,8 +10,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Explicit version strictly above latest GitHub release (v1.81) and PR #51 (v1.82)
-        versionCode = 83
-        versionName = "1.83"
+        versionCode = 84
+        versionName = "1.84"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }

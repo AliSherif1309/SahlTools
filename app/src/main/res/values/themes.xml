@@ -49,4 +49,20 @@
         <item name="android:colorControlActivated">#1FD199</item>
         <item name="android:colorControlNormal">#95B3A8</item>
     </style>
+    <style name="SahlLinkPopupTheme" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.55</item>
+        <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="android:colorPrimary">#1FD199</item>
+        <item name="android:colorAccent">#1FD199</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:textColorPrimary">#F2F7F5</item>
+        <item name="android:textColorSecondary">#95B3A8</item>
+        <item name="android:colorControlActivated">#1FD199</item>
+        <item name="android:colorControlNormal">#95B3A8</item>
+    </style>
 </resources>

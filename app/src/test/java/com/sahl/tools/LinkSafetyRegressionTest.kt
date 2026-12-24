@@ -55,8 +55,28 @@ class LinkSafetyRegressionTest {
     @Test fun virusTotalSeverityThresholds() {
         assertEquals(VirusTotalSeverity.CLEAN, SafetyMessagePolicy.virusTotalSeverity(0))
         assertEquals(VirusTotalSeverity.LOW_CONFIDENCE, SafetyMessagePolicy.virusTotalSeverity(1))
-        assertEquals(VirusTotalSeverity.DANGEROUS, SafetyMessagePolicy.virusTotalSeverity(2))
+        assertEquals(VirusTotalSeverity.LOW_CONFIDENCE, SafetyMessagePolicy.virusTotalSeverity(2))
+        assertEquals(VirusTotalSeverity.DANGEROUS, SafetyMessagePolicy.virusTotalSeverity(2, tier1Flagged = true))
+        assertEquals(VirusTotalSeverity.DANGEROUS, SafetyMessagePolicy.virusTotalSeverity(3))
         assertEquals(VirusTotalSeverity.DANGEROUS, SafetyMessagePolicy.virusTotalSeverity(93))
+    }
+
+    @Test fun trustedDomainSuppressesOneToFourVtFlagsButNotFiveOrIndependentBlocks() {
+        val clean = OfflineDeceptionDetector.analyze("https://github.com/project")
+        val redirect = RedirectResult(CheckState.DONE, listOf("https://github.com/project"))
+        val mature = RdapResult(RdapStatus.FOUND, ageDays = 900L)
+        val doh = DohThreatResult(CheckState.DONE, cloudflareChecked = true, quad9Checked = true)
+        for (count in 1..4) {
+            val result = UnifiedVerdictEngine.evaluate(clean, redirect, mature, doh, false,
+                virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = count, total = 93), trustedDomain = true)
+            assertEquals("Trusted domain suppresses $count VT flags", LinkVerdictLevel.SAFE, result.level)
+        }
+        val five = UnifiedVerdictEngine.evaluate(clean, redirect, mature, doh, false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 5, total = 93), trustedDomain = true)
+        assertEquals(LinkVerdictLevel.DANGEROUS, five.level)
+        val blocked = UnifiedVerdictEngine.evaluate(clean, redirect, mature, doh.copy(quad9Blocked = true), false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 1, total = 93), trustedDomain = true)
+        assertEquals(LinkVerdictLevel.DANGEROUS, blocked.level)
     }
 
     @Test fun cleanBannerRequiresZeroWarningsAndCompletedZeroFlagScan() {

@@ -272,10 +272,37 @@ class SahlLinkUpgradeTest {
         assertEquals(LinkVerdictLevel.CAUTION, newDomain.level)
         assertEquals(VerdictReason.NEW_DOMAIN_UNDER_30D, newDomain.primaryReason)
 
-        // Single-engine VirusTotal 1/93 -> CAUTION (low-confidence amber)
-        val lowVt = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, openPhishHit = false, virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 1, suspicious = 0, total = 93))
-        assertEquals(LinkVerdictLevel.CAUTION, lowVt.level)
-        assertEquals(VerdictReason.VIRUSTOTAL_LOW_CONFIDENCE, lowVt.primaryReason)
+        // One engine on an established, otherwise clean domain remains SAFE.
+        val lowVt = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, openPhishHit = false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 1, suspicious = 0, total = 93))
+        assertEquals(LinkVerdictLevel.SAFE, lowVt.level)
+        assertTrue(lowVt.reasons.isEmpty())
+
+        // One engine on a new domain is Caution.
+        val newDomainOneFlag = UnifiedVerdictEngine.evaluate(cleanDec, directRedir,
+            RdapResult(RdapStatus.FOUND, 0L, ageDays = 5L), cleanDoh, openPhishHit = false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 1, suspicious = 0, total = 93))
+        assertEquals(LinkVerdictLevel.CAUTION, newDomainOneFlag.level)
+
+        // Two minor flags are Caution; three or more are Dangerous.
+        val twoMinor = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 2, total = 93))
+        assertEquals(LinkVerdictLevel.CAUTION, twoMinor.level)
+        val threeFlags = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 3, total = 93))
+        assertEquals(LinkVerdictLevel.DANGEROUS, threeFlags.level)
+
+        val tierOne = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 2, total = 93, tier1Flagged = true))
+        assertEquals(LinkVerdictLevel.DANGEROUS, tierOne.level)
+
+        // Trust suppresses 1-4 VT-only flags, but never independent feed blocks or >=5 flags.
+        val trustedTwo = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 2, total = 93, tier1Flagged = true), trustedDomain = true)
+        assertEquals(LinkVerdictLevel.SAFE, trustedTwo.level)
+        val trustedFive = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, false,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 5, total = 93), trustedDomain = true)
+        assertEquals(LinkVerdictLevel.DANGEROUS, trustedFive.level)
 
         // Unencrypted HTTP on public host -> CAUTION
         val httpDec = OfflineDeceptionDetector.analyze("http://example.com/page")
@@ -293,8 +320,8 @@ class SahlLinkUpgradeTest {
         assertEquals(LinkVerdictLevel.DANGEROUS, q9Blocked.level)
         assertEquals(VerdictReason.QUAD9_BLOCKED, q9Blocked.primaryReason)
 
-        // VirusTotal >= 2 engines -> DANGEROUS
-        val vtDanger = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, openPhishHit = false, virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 2, suspicious = 0, total = 93))
+        // VirusTotal >= 3 engines -> DANGEROUS.
+        val vtDanger = UnifiedVerdictEngine.evaluate(cleanDec, directRedir, matureRdap, cleanDoh, openPhishHit = false, virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 3, suspicious = 0, total = 93))
         assertEquals(LinkVerdictLevel.DANGEROUS, vtDanger.level)
         assertEquals(VerdictReason.VIRUSTOTAL_DANGEROUS, vtDanger.primaryReason)
 
