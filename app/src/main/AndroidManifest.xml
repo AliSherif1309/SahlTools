@@ -143,7 +143,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".LinkPopupActivity" android:exported="true" android:label="@string/sl_title"
-            android:theme="@style/SahlLinkTheme" android:excludeFromRecents="true" android:taskAffinity="" android:documentLaunchMode="always">
+            android:theme="@style/SahlLinkPopupTheme" android:excludeFromRecents="true" android:taskAffinity="" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -99,10 +99,10 @@ object EntityRegistry {
 enum class VirusTotalSeverity { CLEAN, LOW_CONFIDENCE, DANGEROUS }
 
 object SafetyMessagePolicy {
-    fun virusTotalSeverity(flagCount: Int): VirusTotalSeverity = when {
+    fun virusTotalSeverity(flagCount: Int, tier1Flagged: Boolean = false): VirusTotalSeverity = when {
         flagCount <= 0 -> VirusTotalSeverity.CLEAN
-        flagCount == 1 -> VirusTotalSeverity.LOW_CONFIDENCE
-        else -> VirusTotalSeverity.DANGEROUS
+        flagCount >= 3 || (flagCount >= 2 && tier1Flagged) -> VirusTotalSeverity.DANGEROUS
+        else -> VirusTotalSeverity.LOW_CONFIDENCE
     }
 
     /** A positive clean message requires a completed, zero-flag VT result as well as no other warnings. */

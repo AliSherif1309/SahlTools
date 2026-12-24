@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -113,6 +114,10 @@ class LinkPopupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setBackgroundDrawableResource(android.R.color.transparent)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(0.55f)
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
         }
@@ -147,6 +152,22 @@ class LinkPopupActivity : Activity() {
         inspectUrl(first, resetHardened = true)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val input = intent.getStringExtra("url")
+            ?: intent.dataString
+            ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+            ?: return
+        val nextUrl = LinkCleaner.findUrl(input)
+        if (nextUrl == null) {
+            finish()
+            return
+        }
+        if (!::topBar.isInitialized) buildUi()
+        inspectUrl(nextUrl, resetHardened = true)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
@@ -157,12 +178,23 @@ class LinkPopupActivity : Activity() {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(SahlLinkUi.BG)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+            background = GradientDrawable().apply {
+                setColor(SahlLinkUi.BG)
+                cornerRadii = floatArrayOf(dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), 0f, 0f, 0f, 0f)
+            }
+            clipToOutline = true
+            isClickable = true
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
+        // Subtle sheet handle, centered above the existing SahlLink card stack.
+        root.addView(View(this).apply {
+            background = SahlLinkUi.roundedBg(this@LinkPopupActivity, SahlLinkUi.SUB, 3)
+            alpha = 0.55f
+        }, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(9)
+            bottomMargin = dp(3)
+        })
 
         // 1. Top Bar (status bar inset applied dynamically)
         topBar = LinearLayout(this).apply {
@@ -567,7 +599,15 @@ class LinkPopupActivity : Activity() {
         bottomBar.addView(secondaryActions)
         root.addView(bottomBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        setContentView(root)
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { finish() }
+        }
+        val sheetHeight = (resources.displayMetrics.heightPixels * 0.84f).toInt()
+        overlay.addView(root, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, sheetHeight, Gravity.BOTTOM
+        ))
+        setContentView(overlay)
 
         // Edge-to-edge WindowInsets: topBar clears status bar + cutout, bottomBar clears navigation gesture bar
         val topBase = topBar.paddingTop
@@ -580,7 +620,7 @@ class LinkPopupActivity : Activity() {
                 @Suppress("DEPRECATION")
                 intArrayOf(insets.systemWindowInsetTop, insets.systemWindowInsetBottom, insets.systemWindowInsetLeft, insets.systemWindowInsetRight)
             }
-            topBar.setPadding(dp(14) + leftInset, topBase + topInset, dp(14) + rightInset, topBar.paddingBottom)
+            topBar.setPadding(dp(14) + leftInset, topBase, dp(14) + rightInset, topBar.paddingBottom)
             bottomBar.setPadding(dp(14) + leftInset, bottomBar.paddingTop, dp(14) + rightInset, botBase + botInset)
             insets
         }
@@ -752,7 +792,7 @@ class LinkPopupActivity : Activity() {
                 try {
                     val v = LinkSafety.virusTotal(key, target)
                     if (v == null) VirusTotalResult(VtCheckState.ERROR, errorResId = R.string.vt_slow)
-                    else VirusTotalResult(VtCheckState.DONE, v.malicious, v.suspicious, v.total)
+                    else VirusTotalResult(VtCheckState.DONE, v.malicious, v.suspicious, v.total, tier1Flagged = v.tier1Flagged)
                 } catch (_: SecurityException) {
                     VirusTotalResult(VtCheckState.ERROR, errorResId = R.string.vt_bad_key)
                 } catch (_: Throwable) {
@@ -873,7 +913,9 @@ class LinkPopupActivity : Activity() {
             doh = dohResult,
             openPhishHit = openPhishHit,
             hashBlocklistHit = hashBlocklistHit,
-            virusTotal = vtResult
+            virusTotal = vtResult,
+            trustedDomain = LinkSafety.isTrusted(this, currentUrl()),
+            openPhishDone = openPhishDone
         )
     }
 
@@ -1143,8 +1185,19 @@ class LinkPopupActivity : Activity() {
                 chkVtAction.visibility = View.GONE
             }
             VtCheckState.DONE -> {
-                val sev = SafetyMessagePolicy.virusTotalSeverity(vtResult.flagged)
-                when (sev) {
+                val trustedVtOverride = trusted && vtResult.flagged in 1..4
+                val sev = if (trustedVtOverride) VirusTotalSeverity.LOW_CONFIDENCE
+                    else SafetyMessagePolicy.virusTotalSeverity(vtResult.flagged, vtResult.tier1Flagged)
+                val established = UnifiedVerdictEngine.isEstablishedDomain(
+                    deception.registrableDomain, rdapResult, LinkSafety.isTrusted(this, currentUrl())
+                )
+                if (vtResult.flagged == 1 && currentVerdict.level == LinkVerdictLevel.SAFE && established) {
+                    setCheckRow(chkVtDot, chkVtVal, SahlLinkUi.SUB,
+                        getString(R.string.sl_val_vt_likely_false_positive, vtResult.flagged, vtResult.total))
+                } else if (trustedVtOverride) {
+                    setCheckRow(chkVtDot, chkVtVal, SahlLinkUi.SUB,
+                        getString(R.string.sl_val_vt_low, vtResult.flagged, vtResult.total))
+                } else when (sev) {
                     VirusTotalSeverity.CLEAN -> setCheckRow(
                         chkVtDot, chkVtVal, SahlLinkUi.EMERALD, getString(R.string.sl_val_vt_clean, vtResult.total)
                     )

@@ -945,6 +945,7 @@
     <string name="sl_val_blocked_local">مدرج في قائمة التصيّد</string>
     <string name="sl_val_vt_clean">0 / %1$d محرك</string>
     <string name="sl_val_vt_low">%1$d / %2$d (ثقة منخفضة)</string>
+    <string name="sl_val_vt_likely_false_positive">%1$d/%2$d (غالبًا إنذار كاذب)</string>
     <string name="sl_val_vt_bad">%1$d / %2$d محرك</string>
     <string name="sl_val_vt_scan">فحص</string>
     <string name="sl_val_vt_scanning">جارٍ الفحص…</string>

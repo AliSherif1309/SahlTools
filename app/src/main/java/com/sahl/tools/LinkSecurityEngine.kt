@@ -82,7 +82,8 @@ data class VirusTotalResult(
     val malicious: Int = 0,
     val suspicious: Int = 0,
     val total: Int = 0,
-    val errorResId: Int? = null
+    val errorResId: Int? = null,
+    val tier1Flagged: Boolean = false
 ) {
     val flagged: Int get() = malicious + suspicious
 }
@@ -717,19 +718,21 @@ object RedirectUnwrapper {
 }
 
 /**
- * Unified Verdict Engine: single deterministic precedence so green + red verdicts NEVER contradict.
- *
- * Precedence:
- * 1. DANGEROUS: Cloudflare Security block, Quad9 block, OpenPhish/Blocklist hit,
- *               VirusTotal >= 2 engines, verified brand spoofing, homograph/Punycode,
- *               userinfo@ spoofing, or invisible Unicode/BiDi attack.
- * 2. CAUTION:   Domain age < 30 days, unverified APK/executable download,
- *               single-engine VirusTotal 1/90+, unencrypted HTTP on public host,
- *               cross-domain shortlink redirect (or unresolved shortlink), public raw IP,
- *               or high-abuse TLD.
- * 3. SAFE:      All checks clean and zero warnings.
+ * Unified verdict precedence. VirusTotal consensus is evaluated with independent evidence.
  */
 object UnifiedVerdictEngine {
+    private val reputableDomains = setOf(
+        "google.com", "youtube.com", "github.com", "githubusercontent.com", "microsoft.com",
+        "live.com", "apple.com", "icloud.com", "amazon.com", "amazonaws.com", "cloudflare.com",
+        "wikipedia.org", "mozilla.org", "android.com", "whatsapp.com", "facebook.com",
+        "instagram.com", "linkedin.com", "paypal.com", "netflix.com", "qatarairways.com"
+    )
+
+    fun isEstablishedDomain(domain: String, rdap: RdapResult, trustedDomain: Boolean = false): Boolean {
+        val normalized = domain.trim().lowercase(Locale.US).removePrefix("www.")
+        return trustedDomain || (rdap.status == RdapStatus.FOUND && (rdap.ageDays ?: 0L) >= 90L) ||
+            reputableDomains.any { normalized == it || normalized.endsWith(".$it") }
+    }
 
     fun evaluate(
         deception: DeceptionReport,
@@ -738,18 +741,15 @@ object UnifiedVerdictEngine {
         doh: DohThreatResult,
         openPhishHit: Boolean,
         hashBlocklistHit: Boolean = false,
-        virusTotal: VirusTotalResult? = null
+        virusTotal: VirusTotalResult? = null,
+        trustedDomain: Boolean = false,
+        openPhishDone: Boolean = true
     ): UnifiedVerdict {
         val dangerousReasons = mutableListOf<VerdictReason>()
         if (doh.cloudflareBlocked) dangerousReasons += VerdictReason.CLOUDFLARE_BLOCKED
         if (doh.quad9Blocked) dangerousReasons += VerdictReason.QUAD9_BLOCKED
         if (openPhishHit) dangerousReasons += VerdictReason.OPENPHISH_LISTED
         if (hashBlocklistHit) dangerousReasons += VerdictReason.BLOCKLIST_HIT
-        if (virusTotal != null && virusTotal.state == VtCheckState.DONE &&
-            SafetyMessagePolicy.virusTotalSeverity(virusTotal.flagged) == VirusTotalSeverity.DANGEROUS
-        ) {
-            dangerousReasons += VerdictReason.VIRUSTOTAL_DANGEROUS
-        }
         if (deception.impersonatedBrand != null) dangerousReasons += VerdictReason.BRAND_SPOOF
         if (deception.hasPunycodeOrHomograph) dangerousReasons += VerdictReason.HOMOGRAPH_PUNYCODE
         if (deception.hasUserInfoSpoof) dangerousReasons += VerdictReason.USERINFO_SPOOF
@@ -758,18 +758,25 @@ object UnifiedVerdictEngine {
         val cautionReasons = mutableListOf<VerdictReason>()
         if (rdap.isNewDomain) cautionReasons += VerdictReason.NEW_DOMAIN_UNDER_30D
         if (deception.isExecutableDownload) cautionReasons += VerdictReason.EXECUTABLE_DOWNLOAD
-        if (virusTotal != null && virusTotal.state == VtCheckState.DONE &&
-            SafetyMessagePolicy.virusTotalSeverity(virusTotal.flagged) == VirusTotalSeverity.LOW_CONFIDENCE
-        ) {
-            cautionReasons += VerdictReason.VIRUSTOTAL_LOW_CONFIDENCE
-        }
         if (deception.isUnencryptedPublicHttp) cautionReasons += VerdictReason.UNENCRYPTED_HTTP
-        if (redirect.isCrossDomainShortlinkRedirect || deception.isShortener) {
-            cautionReasons += VerdictReason.CROSS_DOMAIN_SHORTLINK
-        }
+        if (redirect.isCrossDomainShortlinkRedirect || deception.isShortener) cautionReasons += VerdictReason.CROSS_DOMAIN_SHORTLINK
         if (deception.isRawIp && !deception.isPrivateOrLocalHost) cautionReasons += VerdictReason.RAW_IP_PUBLIC
         if (deception.isRiskyTld) cautionReasons += VerdictReason.RISKY_TLD
 
+        val vt = virusTotal?.takeIf { it.state == VtCheckState.DONE }
+        val trustedVtNoise = trustedDomain && vt != null && vt.flagged in 1..4
+        val independentFeedsClean = doh.state == CheckState.DONE &&
+            doh.cloudflareChecked && doh.quad9Checked && openPhishDone &&
+            !doh.cloudflareBlocked && !doh.quad9Blocked && !openPhishHit && !hashBlocklistHit
+        if (vt != null && !trustedVtNoise) {
+            when {
+                vt.flagged >= 3 -> dangerousReasons += VerdictReason.VIRUSTOTAL_DANGEROUS
+                vt.flagged == 2 && vt.tier1Flagged -> dangerousReasons += VerdictReason.VIRUSTOTAL_DANGEROUS
+                vt.flagged == 2 -> cautionReasons += VerdictReason.VIRUSTOTAL_LOW_CONFIDENCE
+                vt.flagged == 1 && (rdap.isNewDomain || dangerousReasons.isNotEmpty() || cautionReasons.isNotEmpty() || !independentFeedsClean) ->
+                    cautionReasons += VerdictReason.VIRUSTOTAL_LOW_CONFIDENCE
+            }
+        }
         return when {
             dangerousReasons.isNotEmpty() -> UnifiedVerdict(LinkVerdictLevel.DANGEROUS, dangerousReasons + cautionReasons)
             cautionReasons.isNotEmpty() -> UnifiedVerdict(LinkVerdictLevel.CAUTION, cautionReasons)

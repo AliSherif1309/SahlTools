@@ -125,7 +125,7 @@ object LinkSafety {
     /** Website search — works without a key. */
     fun vtWebsite(url: String) = "https://www.virustotal.com/gui/search/" + URLEncoder.encode(url, "UTF-8")
 
-    data class Verdict(val malicious: Int, val suspicious: Int, val total: Int)
+    data class Verdict(val malicious: Int, val suspicious: Int, val total: Int, val tier1Flagged: Boolean = false)
 
     /** Blocking. Looks the link up on VirusTotal; if it is new, submits it and waits for the result. */
     /** Address of the full VirusTotal report page for a link. */
@@ -134,7 +134,10 @@ object LinkSafety {
 
     fun virusTotal(key: String, url: String, progress: (Int) -> Unit = {}): Verdict? {
         val id = Base64.encodeToString(url.toByteArray(), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-        get(key, "urls/$id")?.let { return stats(it.getJSONObject("data").getJSONObject("attributes").getJSONObject("last_analysis_stats")) }
+        get(key, "urls/$id")?.let {
+            val attrs = it.getJSONObject("data").getJSONObject("attributes")
+            return stats(attrs.getJSONObject("last_analysis_stats"), attrs.optJSONObject("last_analysis_results"))
+        }
         val con = (URL("https://www.virustotal.com/api/v3/urls").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 10000; readTimeout = 10000
             setRequestProperty("x-apikey", key); setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
@@ -146,7 +149,7 @@ object LinkSafety {
             progress(n + 1)
             Thread.sleep(5000)
             val a = get(key, "analyses/$analysis")?.getJSONObject("data")?.getJSONObject("attributes") ?: return@repeat
-            if (a.optString("status") == "completed") return stats(a.getJSONObject("stats"))
+            if (a.optString("status") == "completed") return stats(a.getJSONObject("stats"), a.optJSONObject("results"))
         }
         return null
     }
@@ -163,10 +166,16 @@ object LinkSafety {
         }
     }
 
-    private fun stats(s: JSONObject): Verdict {
+    private fun stats(s: JSONObject, results: JSONObject?): Verdict {
         var total = 0
         for (k in s.keys()) total += s.optInt(k)
-        return Verdict(s.optInt("malicious"), s.optInt("suspicious"), total)
+        val tier1Vendors = setOf("google safebrowsing", "kaspersky", "bitdefender", "eset", "fortinet", "sophos", "phishtank")
+        val tier1Flagged = results?.keys()?.asSequence()?.any { engine ->
+            val item = results.optJSONObject(engine) ?: return@any false
+            item.optString("category").lowercase() in setOf("malicious", "suspicious") &&
+                tier1Vendors.any { engine.lowercase().contains(it) }
+        } == true
+        return Verdict(s.optInt("malicious"), s.optInt("suspicious"), total, tier1Flagged)
     }
 
     private val keyShape = Regex("\\b[0-9a-f]{64}\\b")
