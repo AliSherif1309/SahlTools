@@ -1,12 +1,8 @@
 package com.sahl.tools
 
-import android.app.AlertDialog
 import android.content.Context
 import android.net.Uri
-import android.text.InputType
 import android.util.Base64
-import android.widget.EditText
-import android.widget.LinearLayout
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.IDN
@@ -184,41 +180,8 @@ object LinkSafety {
     /** Blocking: true if VirusTotal accepts the key. */
     fun testKey(key: String) = try { get(key, "domains/google.com"); true } catch (_: Exception) { false }
 
-    /** Step-by-step setup for the free VirusTotal key, with paste-and-test. */
+    /** Step-by-step setup for the free VirusTotal key, with paste-and-test (zero AlertDialog). */
     fun askKey(c: Context, done: () -> Unit) {
-        val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(c.label(c.getString(R.string.vt_why), 14f, R.color.sub).apply { setPadding(0, 0, 0, c.dp(10)) })
-        col.addView(c.label("1.  " + c.getString(R.string.vt_step1), 15f, bold = true))
-        col.addView(c.sahlButton(c.getString(R.string.vt_open_signup)) { c.openLink("https://www.virustotal.com/gui/join-us") })
-        col.addView(c.label("2.  " + c.getString(R.string.vt_step2), 15f, bold = true))
-        col.addView(c.sahlButton(c.getString(R.string.vt_open_key)) { c.openLink("https://www.virustotal.com/gui/my-apikey") })
-        col.addView(c.label("3.  " + c.getString(R.string.vt_step3), 15f, bold = true))
-        val box = EditText(c).apply {
-            hint = "API key"; setText(key(c).ifEmpty { keyFromClipboard(c) ?: "" }); typeface = c.sahlFont(); textSize = 13f
-            setTextColor(c.getColor(R.color.text)); setHintTextColor(c.getColor(R.color.sub))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-        }
-        col.addView(box, LinearLayout.LayoutParams(-1, -2))
-        val status = c.label("", 14f, R.color.emerald, true)
-        col.addView(c.sahlButton(c.getString(R.string.paste_link)) {
-            keyFromClipboard(c)?.let { box.setText(it) } ?: run { status.text = c.getString(R.string.vt_no_clip) }
-        })
-        col.addView(status)
-        c.sahlDialog(c.getString(R.string.vt_key_title), col,
-            c.getString(android.R.string.cancel) to { d: android.app.AlertDialog -> d.dismiss() },
-            c.getString(R.string.save_key) to { d ->
-                val k = box.text.toString().trim().lowercase()
-                if (!keyShape.matches(k)) status.text = c.getString(R.string.vt_wrong_shape)
-                else Thread {
-                    val ok = testKey(k)
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        if (ok) {
-                            Tools.prefs(c).edit().putString("vtKey", k).apply()
-                            android.widget.Toast.makeText(c, R.string.vt_key_ok, android.widget.Toast.LENGTH_LONG).show()
-                            d.dismiss(); done()
-                        } else status.text = c.getString(R.string.vt_bad_key)
-                    }
-                }.start().also { status.text = c.getString(R.string.vt_testing) }
-            })
+        SahlLinkUi.showVirusTotalKeySheet(c, done)
     }
 }
