@@ -298,7 +298,7 @@ class LinkPopupActivity : Activity() {
         // Downloads (APK, EXE, ZIP …) get a big warning before anything opens
         val dl = label("", 15f, R.color.card, true).apply {
             visibility = View.GONE; setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xFFC62828.toInt()) }
+            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xFFD08A00.toInt()) }
         }
         warningsBox.addView(dl)
         val extKind = LinkSafety.downloadExt(url)
@@ -328,8 +328,8 @@ class LinkPopupActivity : Activity() {
             }
             warningsBox.addView(trustBtn)
         }
-        if (w.isEmpty()) warningsBox.addView(label("✓  " + getString(R.string.ws_none), 14f))
-        else for (r in w) {
+        // Do not claim the URL has no warning signs here: the VirusTotal result is not known yet.
+        for (r in w) {
             warningsBox.addView(label("⚠  " + getString(r), 14f).apply { setTextColor(0xFFD08A00.toInt()) })
             LinkSafety.fixFor(r, url)?.let { fix ->
                 warningsBox.addView(sahlButton(getString(fix.labelId)) { applyUrl(fix.apply(current())) })
@@ -371,18 +371,44 @@ class LinkPopupActivity : Activity() {
             var msg: String; var bad = false
             try {
                 val v = LinkSafety.virusTotal(key, url) { n -> runOnUiThread { vtView.text = "⏳  " + getString(R.string.vt_live, n * 5) } }
-                msg = when {
-                    v == null -> getString(R.string.vt_slow)
-                    v.malicious + v.suspicious > 0 -> { bad = true; "⛔  " + getString(R.string.vt_bad, v.malicious + v.suspicious, v.total) }
-                    else -> "✓  " + getString(R.string.vt_clean, v.total)
+                val flags = (v?.malicious ?: 0) + (v?.suspicious ?: 0)
+                val severity = if (v == null) null else SafetyMessagePolicy.virusTotalSeverity(flags)
+                msg = when (severity) {
+                    null -> getString(R.string.vt_slow)
+                    VirusTotalSeverity.CLEAN -> "✓  " + getString(R.string.vt_clean, v!!.total)
+                    VirusTotalSeverity.LOW_CONFIDENCE -> "⚠  " + getString(R.string.vt_low_confidence, flags, v!!.total)
+                    VirusTotalSeverity.DANGEROUS -> { bad = true; "⛔  " + getString(R.string.vt_bad, flags, v!!.total) }
                 }
             } catch (e: SecurityException) { msg = getString(R.string.vt_bad_key) }
               catch (e: Exception) { msg = getString(R.string.vt_error) }
             runOnUiThread {
                 if (!bad && !msg.startsWith("✓")) scanned = ""   // allow trying again
                 vtView.text = msg
-                vtView.setTextColor(if (bad) 0xFFC62828.toInt() else getColor(R.color.emerald))
-                if (bad) hostView.setTextColor(0xFFC62828.toInt())
+                val lowConfidence = msg.startsWith("⚠")
+                vtView.setTextColor(when { bad -> 0xFFC62828.toInt(); lowConfidence -> 0xFFD08A00.toInt(); else -> getColor(R.color.emerald) })
+                if (bad) {
+                    hostView.setTextColor(0xFFC62828.toInt())
+                    currentRisk = RiskLevel.HIGH_RISK
+                    riskPill.text = "⛔  " + getString(R.string.lg_risk_high, 100)
+                    riskPill.background = rounded(R.color.danger, 12)
+                    openBtn.text = getString(R.string.lg_close_safe)
+                    openBtn.background = rounded(R.color.danger, 20)
+                } else if (lowConfidence) {
+                    currentRisk = RiskLevel.CAUTION
+                    riskPill.text = "⚠  " + getString(R.string.lg_risk_caution, 25)
+                    riskPill.background = rounded(R.color.gold, 12)
+                    openBtn.text = getString(R.string.open)
+                    openBtn.background = rounded(R.color.emerald, 20)
+                } else if (msg.startsWith("✓") &&
+                    SafetyMessagePolicy.canShowNoWarningSigns(
+                        LinkSafety.warnings(url).isNotEmpty() || currentRisk == RiskLevel.HIGH_RISK,
+                        LinkSafety.downloadExt(url) != null,
+                        0,
+                        report.signals.any { it.code == "BLOCKLIST_HIT" || it.code == "BRAND_SPOOF" }
+                    )
+                ) {
+                    warningsBox.addView(label("✓  " + getString(R.string.ws_none), 14f))
+                }
             }
         }.start()
     }
