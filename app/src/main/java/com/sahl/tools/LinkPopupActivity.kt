@@ -393,21 +393,12 @@ class LinkPopupActivity : Activity() {
                     riskPill.background = rounded(R.color.danger, 12)
                     openBtn.text = getString(R.string.lg_close_safe)
                     openBtn.background = rounded(R.color.danger, 20)
-                } else if (lowConfidence) {
+                } else if (lowConfidence && currentRisk != RiskLevel.HIGH_RISK) {
                     currentRisk = RiskLevel.CAUTION
                     riskPill.text = "⚠  " + getString(R.string.lg_risk_caution, 25)
                     riskPill.background = rounded(R.color.gold, 12)
                     openBtn.text = getString(R.string.open)
                     openBtn.background = rounded(R.color.emerald, 20)
-                } else if (msg.startsWith("✓") &&
-                    SafetyMessagePolicy.canShowNoWarningSigns(
-                        LinkSafety.warnings(url).isNotEmpty() || currentRisk == RiskLevel.HIGH_RISK,
-                        LinkSafety.downloadExt(url) != null,
-                        0,
-                        report.signals.any { it.code == "BLOCKLIST_HIT" || it.code == "BRAND_SPOOF" }
-                    )
-                ) {
-                    warningsBox.addView(label("✓  " + getString(R.string.ws_none), 14f))
                 }
             }
         }.start()
