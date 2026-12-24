@@ -9,9 +9,9 @@ android {
         applicationId = "com.sahl.tools"
         minSdk = 26
         targetSdk = 35
-        // Explicit version strictly above latest GitHub release (v1.80)
-        versionCode = 81
-        versionName = "1.81"
+        // Explicit version strictly above latest GitHub release (v1.81)
+        versionCode = 82
+        versionName = "1.82"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
