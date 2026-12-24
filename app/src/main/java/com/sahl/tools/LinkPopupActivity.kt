@@ -898,7 +898,8 @@ class LinkPopupActivity : Activity() {
             openPhishHit = openPhishHit,
             hashBlocklistHit = hashBlocklistHit,
             virusTotal = vtResult,
-            trustedDomain = LinkSafety.isTrusted(this, currentUrl())
+            trustedDomain = LinkSafety.isTrusted(this, currentUrl()),
+            openPhishDone = openPhishDone
         )
     }
 
@@ -1168,13 +1169,18 @@ class LinkPopupActivity : Activity() {
                 chkVtAction.visibility = View.GONE
             }
             VtCheckState.DONE -> {
-                val sev = SafetyMessagePolicy.virusTotalSeverity(vtResult.flagged, vtResult.tier1Flagged)
+                val trustedVtOverride = trusted && vtResult.flagged in 1..4
+                val sev = if (trustedVtOverride) VirusTotalSeverity.LOW_CONFIDENCE
+                    else SafetyMessagePolicy.virusTotalSeverity(vtResult.flagged, vtResult.tier1Flagged)
                 val established = UnifiedVerdictEngine.isEstablishedDomain(
                     deception.registrableDomain, rdapResult, LinkSafety.isTrusted(this, currentUrl())
                 )
                 if (vtResult.flagged == 1 && currentVerdict.level == LinkVerdictLevel.SAFE && established) {
                     setCheckRow(chkVtDot, chkVtVal, SahlLinkUi.SUB,
                         getString(R.string.sl_val_vt_likely_false_positive, vtResult.flagged, vtResult.total))
+                } else if (trustedVtOverride) {
+                    setCheckRow(chkVtDot, chkVtVal, SahlLinkUi.SUB,
+                        getString(R.string.sl_val_vt_low, vtResult.flagged, vtResult.total))
                 } else when (sev) {
                     VirusTotalSeverity.CLEAN -> setCheckRow(
                         chkVtDot, chkVtVal, SahlLinkUi.EMERALD, getString(R.string.sl_val_vt_clean, vtResult.total)

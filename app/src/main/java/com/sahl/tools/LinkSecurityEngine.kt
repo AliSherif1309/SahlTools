@@ -742,7 +742,8 @@ object UnifiedVerdictEngine {
         openPhishHit: Boolean,
         hashBlocklistHit: Boolean = false,
         virusTotal: VirusTotalResult? = null,
-        trustedDomain: Boolean = false
+        trustedDomain: Boolean = false,
+        openPhishDone: Boolean = true
     ): UnifiedVerdict {
         val dangerousReasons = mutableListOf<VerdictReason>()
         if (doh.cloudflareBlocked) dangerousReasons += VerdictReason.CLOUDFLARE_BLOCKED
@@ -764,12 +765,15 @@ object UnifiedVerdictEngine {
 
         val vt = virusTotal?.takeIf { it.state == VtCheckState.DONE }
         val trustedVtNoise = trustedDomain && vt != null && vt.flagged in 1..4
+        val independentFeedsClean = doh.state == CheckState.DONE &&
+            doh.cloudflareChecked && doh.quad9Checked && openPhishDone &&
+            !doh.cloudflareBlocked && !doh.quad9Blocked && !openPhishHit && !hashBlocklistHit
         if (vt != null && !trustedVtNoise) {
             when {
                 vt.flagged >= 3 -> dangerousReasons += VerdictReason.VIRUSTOTAL_DANGEROUS
                 vt.flagged == 2 && vt.tier1Flagged -> dangerousReasons += VerdictReason.VIRUSTOTAL_DANGEROUS
                 vt.flagged == 2 -> cautionReasons += VerdictReason.VIRUSTOTAL_LOW_CONFIDENCE
-                vt.flagged == 1 && (rdap.isNewDomain || dangerousReasons.isNotEmpty() || cautionReasons.isNotEmpty()) ->
+                vt.flagged == 1 && (rdap.isNewDomain || dangerousReasons.isNotEmpty() || cautionReasons.isNotEmpty() || !independentFeedsClean) ->
                     cautionReasons += VerdictReason.VIRUSTOTAL_LOW_CONFIDENCE
             }
         }
