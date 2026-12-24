@@ -137,6 +137,14 @@ class LinkActivity : Activity() {
                 runOnUiThread {
                     scan.isEnabled = true; vt.text = msg
                     vt.setTextColor(when { bad -> 0xFFC62828.toInt(); msg.startsWith("⚠") -> 0xFFD08A00.toInt(); else -> getColor(R.color.emerald) })
+                    if (msg.startsWith("✓") && SafetyMessagePolicy.canShowNoWarningSigns(
+                            urlWarningsPresent = w.isNotEmpty(),
+                            downloadWarningPresent = LinkSafety.downloadExt(url) != null,
+                            virusTotalFlagCount = 0
+                        )
+                    ) {
+                        into.addView(label("✓  " + getString(R.string.ws_none), 14f))
+                    }
                 }
             }.start()
         }
