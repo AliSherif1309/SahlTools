@@ -98,6 +98,7 @@
     <string name="vt_scanning">Scanning with ~90 antivirus engines…</string>
     <string name="vt_clean">Clean — 0 of %1$d engines flagged it</string>
     <string name="vt_bad">Dangerous — %1$d of %2$d engines flagged it. Don\'t open it.</string>
+    <string name="vt_low_confidence">Low-confidence flag — %1$d of %2$d engines flagged it (possible false positive).</string>
     <string name="vt_slow">Scan is taking long — try again in a minute</string>
     <string name="vt_error">Couldn\'t reach VirusTotal — check the internet</string>
     <string name="vt_bad_key">The VirusTotal key isn\'t valid</string>

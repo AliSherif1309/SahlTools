@@ -98,6 +98,7 @@
     <string name="vt_scanning">جارٍ الفحص بحوالي ٩٠ برنامج مكافحة فيروسات…</string>
     <string name="vt_clean">نظيف — 0 من %1$d برنامجًا أبلغ عنه</string>
     <string name="vt_bad">خطير — %1$d من %2$d برنامجًا أبلغ عنه. لا تفتحه.</string>
+    <string name="vt_low_confidence">تنبيه منخفض الثقة — أبلغ %1$d من %2$d محركًا عن الرابط (قد يكون إنذارًا كاذبًا).</string>
     <string name="vt_slow">الفحص يستغرق وقتًا — حاول بعد دقيقة</string>
     <string name="vt_error">تعذّر الوصول إلى VirusTotal — تحقق من الإنترنت</string>
     <string name="vt_bad_key">مفتاح VirusTotal غير صالح</string>

@@ -34,7 +34,11 @@ target_compile_options(lwip PRIVATE -fno-stack-clash-protection -O2)
 # 3. libhev-task-system (static)
 file(GLOB_RECURSE HEV_TASK_SRCS
     "${HEV_DIR}/third-part/hev-task-system/src/*.c"
-    "${HEV_DIR}/third-part/hev-task-system/src/*.S"
+)
+# Only compile the architecture dispatcher; on case-insensitive filesystems (Windows),
+# globbing *.S would also pull in all arch/*/*.s backends.
+list(APPEND HEV_TASK_SRCS
+    "${HEV_DIR}/third-part/hev-task-system/src/kern/task/hev-task-execute.S"
 )
 add_library(hev-task-system STATIC ${HEV_TASK_SRCS})
 target_include_directories(hev-task-system PUBLIC

@@ -89,8 +89,10 @@ class LinkActivity : Activity() {
     private fun safety(into: LinearLayout, url: String, autoScan: Boolean, onFix: (String) -> Unit) {
         into.addView(label(getString(R.string.safety_t), 16f, R.color.emerald, true).apply { setPadding(0, dp(8), 0, 0) })
         val w = LinkSafety.warnings(url)
-        if (w.isEmpty()) into.addView(label("✓  " + getString(R.string.ws_none), 14f))
-        else for (r in w) {
+        LinkSafety.downloadExt(url)?.let { kind ->
+            into.addView(label("⚠  " + getString(R.string.dl_warning, kind), 14f))
+        }
+        for (r in w) {
             into.addView(label("⚠  " + getString(r), 14f).apply { setPadding(0, dp(2), 0, dp(2)) })
             LinkSafety.fixFor(r, url)?.let { fix ->
                 into.addView(sahlButton(getString(fix.labelId)) { onFix(fix.apply(url)) })
@@ -123,16 +125,18 @@ class LinkActivity : Activity() {
                 var msg: String; var bad = false
                 try {
                     val v = LinkSafety.virusTotal(key, url)
-                    msg = when {
-                        v == null -> getString(R.string.vt_slow)
-                        v.malicious + v.suspicious > 0 -> { bad = true; "⛔  " + getString(R.string.vt_bad, v.malicious + v.suspicious, v.total) }
-                        else -> "✓  " + getString(R.string.vt_clean, v.total)
+                    val flags = (v?.malicious ?: 0) + (v?.suspicious ?: 0)
+                    msg = when (if (v == null) null else SafetyMessagePolicy.virusTotalSeverity(flags)) {
+                        null -> getString(R.string.vt_slow)
+                        VirusTotalSeverity.CLEAN -> "✓  " + getString(R.string.vt_clean, v!!.total)
+                        VirusTotalSeverity.LOW_CONFIDENCE -> "⚠  " + getString(R.string.vt_low_confidence, flags, v!!.total)
+                        VirusTotalSeverity.DANGEROUS -> { bad = true; "⛔  " + getString(R.string.vt_bad, flags, v!!.total) }
                     }
                 } catch (e: SecurityException) { msg = getString(R.string.vt_bad_key) }
                   catch (e: Exception) { msg = getString(R.string.vt_error) }
                 runOnUiThread {
                     scan.isEnabled = true; vt.text = msg
-                    vt.setTextColor(if (bad) 0xFFC62828.toInt() else getColor(R.color.emerald))
+                    vt.setTextColor(when { bad -> 0xFFC62828.toInt(); msg.startsWith("⚠") -> 0xFFD08A00.toInt(); else -> getColor(R.color.emerald) })
                 }
             }.start()
         }

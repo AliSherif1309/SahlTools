@@ -39,8 +39,8 @@ object LinkSafety {
         if (url.substringBefore('?').contains('@')) w.add(R.string.ws_at)
         if (parts.size >= 5 || host.length > 45) w.add(R.string.ws_long)
         if (host in shorteners) w.add(R.string.ws_short)
-        // A brand name in the address but not as the real site name, e.g. paypal.secure-login.xyz
-        if (brands.any { b -> host.contains(b) && main != b && !main.startsWith(b) }) w.add(R.string.ws_brand)
+        // Scan host labels and meaningful URL text with token boundaries; ignore opaque signed parameters.
+        if (BrandImpersonationMatcher.findMatch(host, u.path, u.encodedQuery) != null) w.add(R.string.ws_brand)
         return w
     }
 
