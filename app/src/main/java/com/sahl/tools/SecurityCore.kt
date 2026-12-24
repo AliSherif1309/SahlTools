@@ -94,6 +94,90 @@ object EntityRegistry {
     )
 }
 
+
+
+enum class VirusTotalSeverity { CLEAN, LOW_CONFIDENCE, DANGEROUS }
+
+object SafetyMessagePolicy {
+    fun virusTotalSeverity(flagCount: Int): VirusTotalSeverity = when {
+        flagCount <= 0 -> VirusTotalSeverity.CLEAN
+        flagCount == 1 -> VirusTotalSeverity.LOW_CONFIDENCE
+        else -> VirusTotalSeverity.DANGEROUS
+    }
+
+    /** A positive clean message requires a completed, zero-flag VT result as well as no other warnings. */
+    fun canShowNoWarningSigns(
+        urlWarningsPresent: Boolean,
+        downloadWarningPresent: Boolean,
+        virusTotalFlagCount: Int?,
+        confirmedThreat: Boolean = false
+    ): Boolean = !urlWarningsPresent && !downloadWarningPresent &&
+        virusTotalFlagCount == 0 && !confirmedThreat
+}
+
+/**
+ * Scans only meaningful URL text. Query values are allow-listed so opaque signed
+ * download parameters (including GitHub/Azure/S3 signatures) are never inspected.
+ */
+object BrandImpersonationMatcher {
+    private val readableQueryKeys = setOf("redirect", "next", "url", "brand")
+    private val opaqueQueryKeys = setOf(
+        "sig", "jwt", "token", "signature", "se", "sp", "sv", "sr", "skt", "ske",
+        "sks", "skv", "sktid", "skoid", "x-amz-signature", "x-amz-credential",
+        "x-amz-security-token"
+    )
+    private val filenameSuffix = Regex("""(?i)\\.[a-z0-9]{2,8}$""")
+    private val jwtShape = Regex("""^[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}$""")
+
+    fun findMatch(
+        host: String,
+        path: String?,
+        rawQuery: String?,
+        entities: List<ProtectedEntity> = EntityRegistry.entities
+    ): ProtectedEntity? {
+        val normalizedHost = host.lowercase(Locale.US).trimEnd('.').removePrefix("www.")
+        val hostText = normalizedHost
+        val pathText = path.orEmpty().split('/').filter { it.isNotBlank() && !filenameSuffix.containsMatchIn(it) }
+        val queryText = readableQueryValues(rawQuery)
+        val candidates = listOf(hostText) + pathText + queryText
+        return entities.firstOrNull { entity ->
+            val official = entity.officialDomains.any { domain ->
+                normalizedHost == domain || normalizedHost.endsWith(".$domain")
+            }
+            !official && entity.keywords.any { keyword ->
+                candidates.any { candidate -> containsWholeKeyword(candidate, keyword) }
+            }
+        }
+    }
+
+    private fun readableQueryValues(rawQuery: String?): List<String> {
+        if (rawQuery.isNullOrBlank()) return emptyList()
+        return rawQuery.split('&').mapNotNull { pair ->
+            val key = runCatching {
+                java.net.URLDecoder.decode(pair.substringBefore('=').replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(pair.substringBefore('=')).lowercase(Locale.US)
+            if (key in opaqueQueryKeys || key !in readableQueryKeys) return@mapNotNull null
+            val rawValue = pair.substringAfter('=', "")
+            val value = runCatching { java.net.URLDecoder.decode(rawValue, "UTF-8") }.getOrDefault(rawValue)
+            value.takeIf { it.isNotBlank() && !looksOpaque(it) }
+        }
+    }
+
+    private fun looksOpaque(value: String): Boolean {
+        if (jwtShape.matches(value)) return true
+        if (value.length < 32) return false
+        val alphabet = value.toSet().size
+        val alphanumeric = value.count { it.isLetterOrDigit() || it == '-' || it == '_' || it == '+' || it == '/' }
+        return alphanumeric.toDouble() / value.length >= 0.9 && alphabet >= 18
+    }
+
+    private fun containsWholeKeyword(candidate: String, keyword: String): Boolean {
+        val pattern = Regex("(?<![\\\\p{L}\\\\p{N}])" + Regex.escape(keyword.lowercase(Locale.US)) +
+            "(?![\\\\p{L}\\\\p{N}])")
+        return pattern.containsMatchIn(candidate.lowercase(Locale.US))
+    }
+}
+
 /**
  * Memory-mapped O(log n) 64-bit SHA-256 prefix lookup over `filesDir/security/blocklist.bin`.
  */
@@ -363,7 +447,6 @@ class UrlRiskAnalyzer(private val context: Context) {
         val uri = runCatching { Uri.parse(resolvedUrl) }.getOrNull()
         val rawHost = uri?.host?.lowercase(Locale.US)?.trimEnd('.') ?: ""
         val host = rawHost.removePrefix("www.")
-        val pathAndQuery = "${uri?.path.orEmpty()}?${uri?.query.orEmpty()}".lowercase(Locale.US)
         val registrableDomain = extractRegistrableDomain(host)
         val signals = mutableListOf<RiskSignal>()
         var matchedEntity: String? = null
@@ -384,9 +467,9 @@ class UrlRiskAnalyzer(private val context: Context) {
         }
 
         for (entity in EntityRegistry.entities) {
-            val impersonated = entity.keywords.any { kw ->
-                kw.all { it.code < 128 } && (host.contains(kw) || pathAndQuery.contains(kw))
-            }
+            val impersonated = BrandImpersonationMatcher.findMatch(
+                host, uri?.path, uri?.encodedQuery, listOf(entity)
+            ) != null
             if (impersonated && registrableDomain !in entity.officialDomains) {
                 matchedEntity = entity.displayName
                 signals += RiskSignal(
@@ -417,9 +500,10 @@ class UrlRiskAnalyzer(private val context: Context) {
         if (host.count { it == '.' } >= 4) {
             signals += RiskSignal("DEEP_SUBDOMAIN", 25, "Excessive nested subdomains", "نطاقات فرعية متعددة بشكل مريب")
         }
-        val lowerPath = uri?.path?.lowercase(Locale.US) ?: ""
-        if (lowerPath.endsWith(".apk") || lowerPath.endsWith(".apks") || lowerPath.endsWith(".xapk")) {
-            signals += RiskSignal("DIRECT_APK", 70, "Direct Android APK download", "رابط تحميل تطبيق مباشر (APK)")
+        val downloadExtension = uri?.lastPathSegment?.substringAfterLast('.', "")?.lowercase(Locale.US)
+        if (downloadExtension in setOf("apk", "apks", "xapk", "aab", "exe", "msi", "bat", "scr", "jar", "dmg", "iso")) {
+            // A download is a caution signal, not proof that the file is malicious.
+            signals += RiskSignal("DIRECT_DOWNLOAD", 20, "Direct file download", "رابط تحميل ملف مباشر")
         }
 
         val isShortener = registrableDomain in EntityRegistry.knownShorteners
