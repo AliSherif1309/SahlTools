@@ -65,7 +65,7 @@ object EntityRegistry {
         ProtectedEntity(
             id = "qatar_banks",
             displayName = "Qatar Bank",
-            keywords = listOf("qnb", "cbq", "qib", "dukhanbank", "masraf", "بنك قطر", "التجاري", "المصرف"),
+            keywords = listOf("qnb", "cbq", "qib", "qibk", "dib", "adcb", "dukhanbank", "masraf", "بنك قطر", "التجاري", "المصرف"),
             officialDomains = setOf("qnb.com", "cbq.qa", "qib.com.qa", "dukhanbank.com", "alrayan.com")
         ),
         ProtectedEntity(
@@ -126,8 +126,8 @@ object BrandImpersonationMatcher {
         "sks", "skv", "sktid", "skoid", "x-amz-signature", "x-amz-credential",
         "x-amz-security-token"
     )
-    private val filenameSuffix = Regex("""(?i)\\.[a-z0-9]{2,8}$""")
-    private val jwtShape = Regex("""^[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}$""")
+    private val filenameSuffix = Regex("""(?i)\.[a-z0-9]{2,8}$""")
+    private val jwtShape = Regex("""^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$""")
 
     fun findMatch(
         host: String,
@@ -172,8 +172,8 @@ object BrandImpersonationMatcher {
     }
 
     private fun containsWholeKeyword(candidate: String, keyword: String): Boolean {
-        val pattern = Regex("(?<![\\\\p{L}\\\\p{N}])" + Regex.escape(keyword.lowercase(Locale.US)) +
-            "(?![\\\\p{L}\\\\p{N}])")
+        val pattern = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(keyword.lowercase(Locale.US)) +
+            "(?![\\p{L}\\p{N}])")
         return pattern.containsMatchIn(candidate.lowercase(Locale.US))
     }
 }
