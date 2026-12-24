@@ -133,11 +133,6 @@ class DimService : Service() {
 
 // ───────────────────────── Link cleaner ─────────────────────────
 object LinkCleaner {
-    private val junk = Regex("^(ref_.*|pd_rd_.*|pf_rd_.*|_encoding|psc|qid|sr|crid|sprefix|linkCode|linkId|tag|ascsubtag|content-id|dib|dib_tag|" +
-        "_ga|_gl|oly_enc_id|oly_anon_id|vero_id|rb_clickid|wickedid|irclickid|cmpid|ncid|ocid|soc_src|soc_trk|at_medium|at_campaign|" +
-        "utm_.*|fbclid|gclid|dclid|gbraid|wbraid|msclkid|mc_eid|mc_cid|igshid|igsh|si|feature|ref|ref_src|ref_url|" +
-        "_hsenc|_hsmi|yclid|twclid|ttclid|s_cid|spm|scm|share_id|sharer|smid|pp|xmt|mibextid|trk|trkCampaign|campaign_id|ad_id)$", RegexOption.IGNORE_CASE)
-
     fun findUrl(text: String) = findAll(text).firstOrNull()
 
     /** Every link in a piece of text; "www.site.com" style links get https:// added. */
@@ -146,37 +141,15 @@ object LinkCleaner {
         .map { if (it.startsWith("www.", true)) "https://$it" else it }
         .distinct().take(20).toList()
 
-    /** Follows short links (bit.ly, t.co …) to the real address. Blocking. */
-    fun isTracking(name: String) = junk.matches(name)
+    /** Safe tracking-only parameter check (delegates to LinkOptimizer so signed/auth params never break). */
+    fun isTracking(name: String) = LinkOptimizer.isTrackingParam(name)
 
     fun expand(url: String) = chain(url).last()
 
     /** Every address a link passes through before the real page (short links, redirects). Blocking. */
-    fun chain(url: String): List<String> {
-        val hops = arrayListOf(url)
-        var u = url
-        repeat(6) {
-            val con = (URL(u).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false; requestMethod = "HEAD"; connectTimeout = 6000; readTimeout = 6000
-                setRequestProperty("User-Agent", "Mozilla/5.0")
-            }
-            val code = con.responseCode
-            val loc = con.getHeaderField("Location")
-            con.disconnect()
-            if (code !in 300..399 || loc == null) return hops
-            u = URL(URL(u), loc).toString()
-            hops.add(u)
-        }
-        return hops
-    }
+    fun chain(url: String): List<String> = SafeUnshortener.resolve(url)
 
-    fun clean(url: String): String {
-        val uri = Uri.parse(url)
-        val keep = uri.queryParameterNames.filterNot { junk.matches(it) }
-        val b = uri.buildUpon().clearQuery()
-        for (k in keep) for (v in uri.getQueryParameters(k)) b.appendQueryParameter(k, v)
-        return b.build().toString().removeSuffix("?")
-    }
+    fun clean(url: String): String = LinkOptimizer.stripTrackingParams(LinkOptimizer.stripInvisibleChars(url)).first
 }
 
 // ───────────────────────── Save to phone ─────────────────────────

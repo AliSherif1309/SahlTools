@@ -132,7 +132,8 @@
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" android:screenOrientation="fullSensor" tools:replace="screenOrientation" />
         <activity android:name=".WifiActivity" android:exported="false" android:label="@string/wifi_t" />
         <activity android:name=".PickPhotosActivity" android:exported="false" android:theme="@style/Clear" />
-        <activity android:name=".LinkActivity" android:exported="false" android:label="@string/link_t" />
+        <activity android:name=".LinkActivity" android:exported="false" android:label="@string/sl_title"
+            android:theme="@style/SahlLinkTheme" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MapLinkActivity" android:exported="true" android:label="@string/map_t"
             android:windowSoftInputMode="adjustResize">
             <intent-filter android:label="@string/share_map_links">
@@ -141,8 +142,8 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-        <activity android:name=".LinkPopupActivity" android:exported="true" android:label="@string/check_link"
-            android:theme="@style/Popup" android:excludeFromRecents="true" android:taskAffinity="" android:documentLaunchMode="always">
+        <activity android:name=".LinkPopupActivity" android:exported="true" android:label="@string/sl_title"
+            android:theme="@style/SahlLinkTheme" android:excludeFromRecents="true" android:taskAffinity="" android:documentLaunchMode="always">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
