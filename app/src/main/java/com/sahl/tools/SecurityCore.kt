@@ -66,7 +66,7 @@ object EntityRegistry {
             id = "qatar_banks",
             displayName = "Qatar Bank",
             keywords = listOf("qnb", "cbq", "qib", "qibk", "dib", "adcb", "dukhanbank", "masraf", "بنك قطر", "التجاري", "المصرف"),
-            officialDomains = setOf("qnb.com", "cbq.qa", "qib.com.qa", "dukhanbank.com", "alrayan.com")
+            officialDomains = setOf("qnb.com", "cbq.qa", "qib.com.qa", "dukhanbank.com", "alrayan.com", "dib.ae", "adcb.com")
         ),
         ProtectedEntity(
             id = "qatar_telecom",
