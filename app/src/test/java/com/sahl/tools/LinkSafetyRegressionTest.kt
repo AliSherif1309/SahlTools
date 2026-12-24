@@ -38,7 +38,7 @@ class LinkSafetyRegressionTest {
             assertNotNull("$code should be detected as a delimited token",
                 BrandImpersonationMatcher.findMatch("$code-login.example.com", "/auth", null))
             assertNull("$code must not match inside a longer token",
-                BrandImpersonationMatcher.findMatch("example.com", "/safe-$code-bankish/login", null))
+                BrandImpersonationMatcher.findMatch("example.com", "/safe${code}bankish/login", null))
         }
     }
 
