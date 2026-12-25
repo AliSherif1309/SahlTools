@@ -952,6 +952,7 @@
     <string name="sl_val_vt_setup">إعداد المفتاح</string>
     <string name="sl_always_trust">الوثوق دائمًا في %1$s</string>
     <string name="sl_safe_preview">معاينة آمنة بدون فتح</string>
+    <string name="sl_trusted_host">موثوق %1$s · اضغط لإلغاء الثقة</string>
     <string name="sl_btn_open_link">فتح الرابط</string>
     <string name="sl_btn_open_anyway">فتح على أي حال</string>
     <string name="sl_btn_close_safe">إغلاق والبقاء بأمان</string>

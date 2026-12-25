@@ -8,6 +8,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LinkSafetyRegressionTest {
+    @Test fun trustedHostMatchingIsExactAndDoesNotTrustParentOrChildDomains() {
+        val trusted = setOf("release-assets.githubusercontent.com")
+        assertTrue(LinkSafety.isTrustedHost("release-assets.githubusercontent.com", trusted))
+        assertFalse(LinkSafety.isTrustedHost("githubusercontent.com", trusted))
+        assertFalse(LinkSafety.isTrustedHost("other.githubusercontent.com", trusted))
+        assertFalse(LinkSafety.isTrustedHost("release-assets.githubusercontent.com.evil.test", trusted))
+        assertFalse(LinkSafety.isTrustedHost("www.release-assets.githubusercontent.com", trusted))
+    }
+
+    @Test fun exactHostTrustToggleAddsThenRemovesOnlyThatHost() {
+        val initiallyEmpty = emptySet<String>()
+        val trusted = LinkSafety.toggleTrustedHost(initiallyEmpty, "release-assets.githubusercontent.com")
+        assertTrue(LinkSafety.isTrustedHost("release-assets.githubusercontent.com", trusted))
+        assertFalse(LinkSafety.isTrustedHost("githubusercontent.com", trusted))
+        val untrusted = LinkSafety.toggleTrustedHost(trusted, "release-assets.githubusercontent.com")
+        assertTrue(untrusted.isEmpty())
+        assertFalse(LinkSafety.isTrustedHost("release-assets.githubusercontent.com", untrusted))
+    }
+
+    @Test fun hostNormalizationDoesNotCollapseWwwOrSubdomains() {
+        assertEquals("www.example.com", LinkSafety.normHost(" WWW.Example.com. "))
+    }
+
     @Test fun signedGithubApkDoesNotImpersonateQatarBank() {
         val url = "https://release-assets.githubusercontent.com/...?sig=qnb123&jwt=eyJ...&response-content-disposition=attachment; filename=SahlQibla-v2.50.apk"
         val uri = java.net.URI(url.replace(" ", "%20"))
@@ -77,6 +100,12 @@ class LinkSafetyRegressionTest {
         val blocked = UnifiedVerdictEngine.evaluate(clean, redirect, mature, doh.copy(quad9Blocked = true), false,
             virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 1, total = 93), trustedDomain = true)
         assertEquals(LinkVerdictLevel.DANGEROUS, blocked.level)
+        val openPhishBlocked = UnifiedVerdictEngine.evaluate(clean, redirect, mature, doh, true,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 1, total = 93), trustedDomain = true)
+        assertEquals(LinkVerdictLevel.DANGEROUS, openPhishBlocked.level)
+        val hashBlocked = UnifiedVerdictEngine.evaluate(clean, redirect, mature, doh, false, hashBlocklistHit = true,
+            virusTotal = VirusTotalResult(VtCheckState.DONE, malicious = 1, total = 93), trustedDomain = true)
+        assertEquals(LinkVerdictLevel.DANGEROUS, hashBlocked.level)
     }
 
     @Test fun cleanBannerRequiresZeroWarningsAndCompletedZeroFlagScan() {

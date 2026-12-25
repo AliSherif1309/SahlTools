@@ -952,6 +952,7 @@ Password: %2$s</string>
     <string name="sl_val_vt_setup">Set API Key</string>
     <string name="sl_always_trust">Always trust %1$s</string>
     <string name="sl_safe_preview">Safe Preview</string>
+    <string name="sl_trusted_host">Trusted %1$s · Tap to untrust</string>
     <string name="sl_btn_open_link">Open Link</string>
     <string name="sl_btn_open_anyway">Open Anyway</string>
     <string name="sl_btn_close_safe">Close &amp; Stay Safe</string>
