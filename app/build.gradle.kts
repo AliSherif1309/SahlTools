@@ -9,9 +9,9 @@ android {
         applicationId = "com.sahl.tools"
         minSdk = 26
         targetSdk = 35
-        // SahlLink always-trust and zero-scroll polish release v1.85
-        versionCode = 85
-        versionName = "1.85"
+        // Gentle Remembrance integration & SahlLink always-trust release v1.86
+        versionCode = 86
+        versionName = "1.86"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -34,7 +34,7 @@ android {
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = if (ks != null) signingConfigs.getByName("sahl") else signingConfigs.getByName("debug")
+            signingConfig = if (ks != null) signingConfigs.getByName("sahl") else null
         }
     }
     buildFeatures { buildConfig = true }
