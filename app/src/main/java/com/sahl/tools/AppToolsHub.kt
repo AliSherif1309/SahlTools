@@ -452,8 +452,57 @@ object AppToolsHub {
         val onFix: () -> Unit,
     )
 
-    fun showSettingsBackupMenu(activity: Activity) {
+    fun showSettingsBackupMenu(activity: Activity, onGentleRemembranceChanged: (() -> Unit)? = null) {
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        var localRemembranceOn = SahlPrayerStateClient.isLocalEnabled(activity)
+        val toggleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = activity.dp(14).toFloat()
+                setColor(activity.getColor(R.color.bg))
+                setStroke(activity.dp(1), activity.getColor(R.color.line))
+            }
+            setPadding(activity.dp(12), activity.dp(10), activity.dp(10), activity.dp(10))
+            isClickable = true
+            isFocusable = true
+        }
+        toggleRow.addView(
+            activity.label(activity.getString(R.string.gentle_remembrance_title), 14.5f, R.color.text, true),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = activity.dp(8) }
+        )
+        val pillToggle = activity.label("", 12f, R.color.emerald, true).apply {
+            gravity = Gravity.CENTER
+            minWidth = activity.dp(56)
+            setPadding(activity.dp(12), activity.dp(5), activity.dp(12), activity.dp(5))
+        }
+        fun renderToggle() {
+            pillToggle.text = activity.getString(
+                if (localRemembranceOn) R.string.gentle_remembrance_on else R.string.gentle_remembrance_off
+            )
+            pillToggle.setTextColor(
+                activity.getColor(if (localRemembranceOn) R.color.card else R.color.sub)
+            )
+            pillToggle.background = GradientDrawable().apply {
+                cornerRadius = activity.dp(999).toFloat()
+                if (localRemembranceOn) {
+                    setColor(activity.getColor(R.color.emerald))
+                } else {
+                    setColor(activity.getColor(R.color.tonal))
+                    setStroke(activity.dp(1), activity.getColor(R.color.line))
+                }
+            }
+        }
+        renderToggle()
+        toggleRow.addView(pillToggle, LinearLayout.LayoutParams(-2, -2))
+        toggleRow.setOnClickListener {
+            localRemembranceOn = !localRemembranceOn
+            SahlPrayerStateClient.setLocalEnabled(activity, localRemembranceOn)
+            renderToggle()
+            onGentleRemembranceChanged?.invoke()
+        }
+        box.addView(toggleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
+
         box.addView(activity.label(activity.getString(R.string.hub_backup_desc), 14f, R.color.sub).apply {
             setPadding(0, 0, 0, activity.dp(12))
         })

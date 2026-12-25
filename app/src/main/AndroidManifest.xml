@@ -3,6 +3,7 @@
     <!-- Sahl Union: shared with every Sahl app signed with the same key -->
     <permission android:name="com.sahl.permission.UNION" android:label="Sahl apps" android:protectionLevel="signature" />
     <uses-permission android:name="com.sahl.permission.UNION" />
+    <uses-permission android:name="com.sahl.permission.UNION_READ" />
     <queries>
         <intent><action android:name="com.sahl.action.UNION_APP" /></intent>
         <package android:name="com.sahl.tasks" />
@@ -25,6 +26,7 @@
         <provider android:authorities="com.sahl.phone.union" />
         <provider android:authorities="com.sahl.messages.union" />
         <provider android:authorities="com.sahl.files.union" />
+        <provider android:authorities="com.sahl.adhan.union" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />

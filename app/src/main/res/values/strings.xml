@@ -991,4 +991,9 @@ Password: %2$s</string>
     <string name="sl_inspect_btn">Inspect</string>
     <string name="sl_paste_inspect">Paste &amp; Inspect</string>
     <string name="sl_input_hint">Paste or type a link to inspect…</string>
+    <string name="gentle_remembrance_title">Gentle Remembrance</string>
+    <string name="gentle_remembrance_friday">O Allah, send peace and blessings upon Prophet Muhammad</string>
+    <string name="gentle_remembrance_default">O Allah, I ask You for beneficial knowledge, pure provision, and accepted deeds</string>
+    <string name="gentle_remembrance_on">On</string>
+    <string name="gentle_remembrance_off">Off</string>
 </resources>

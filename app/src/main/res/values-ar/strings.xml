@@ -991,4 +991,9 @@
     <string name="sl_inspect_btn">فحص</string>
     <string name="sl_paste_inspect">لصق وفحص</string>
     <string name="sl_input_hint">ألصق أو اكتب رابطًا لفحصه…</string>
+    <string name="gentle_remembrance_title">التذكير اللطيف</string>
+    <string name="gentle_remembrance_friday">اللهم صلِّ وسلّم على نبينا محمد</string>
+    <string name="gentle_remembrance_default">اللهم إني أسألك علماً نافعاً ورزقاً طيباً وعملاً متقبلاً</string>
+    <string name="gentle_remembrance_on">مفعّل</string>
+    <string name="gentle_remembrance_off">متوقف</string>
 </resources>

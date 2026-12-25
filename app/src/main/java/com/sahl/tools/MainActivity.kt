@@ -45,6 +45,8 @@ class MainActivity : Activity() {
     private var shizukuVal: TextView? = null
     private var freezerPill: LinearLayout? = null
     private var freezerVal: TextView? = null
+    private var gentleRemembranceView: TextView? = null
+    private var lastPrayerState: SahlPrayerStateClient.PrayerState = SahlPrayerStateClient.standaloneFallback()
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         runOnUiThread { refreshStatusStrip() }
     }
@@ -222,7 +224,9 @@ class MainActivity : Activity() {
         )
         headerRow.addView(
             sahlButton("⋮", SahlButtonStyle.TONAL) {
-                AppToolsHub.showSettingsBackupMenu(this)
+                AppToolsHub.showSettingsBackupMenu(this) {
+                    renderGentleRemembrance(lastPrayerState)
+                }
             }.apply {
                 textSize = 16f
                 minimumHeight = dp(34)
@@ -232,7 +236,19 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-2, -2)
         )
         list.addView(headerRow)
-        list.addView(text(getString(R.string.tagline), 15f, R.color.sub).apply { setPadding(0, dp(2), 0, dp(12)) })
+        list.addView(text(getString(R.string.tagline), 15f, R.color.sub).apply { setPadding(0, dp(2), 0, dp(8)) })
+        gentleRemembranceView = text("", 12.5f, R.color.emerald, false).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(getColor(R.color.tonal))
+                setStroke(dp(1), (getColor(R.color.gold) and 0x00FFFFFF) or 0x55000000)
+            }
+        }
+        list.addView(gentleRemembranceView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        renderGentleRemembrance(lastPrayerState)
         sahlOccasionText()?.let { occ ->
             list.addView(text(occ, 12.5f, R.color.emerald, true).apply {
                 gravity = Gravity.CENTER
@@ -681,6 +697,26 @@ class MainActivity : Activity() {
         val f = IntentFilter(Tools.CHANGED)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(receiver, f)
         sync()
+        refreshGentleRemembrance()
+    }
+
+    private fun refreshGentleRemembrance() {
+        SahlPrayerStateClient.loadAsync(this) { state ->
+            lastPrayerState = state
+            if (!isFinishing && !isDestroyed) renderGentleRemembrance(state)
+        }
+    }
+
+    private fun renderGentleRemembrance(state: SahlPrayerStateClient.PrayerState) {
+        val view = gentleRemembranceView ?: return
+        val localOn = SahlPrayerStateClient.isLocalEnabled(this)
+        if (!SahlPrayerStateClient.shouldShowGentleRemembrance(localOn, state)) {
+            view.visibility = View.GONE
+            return
+        }
+        val ar = resources.configuration.locales[0].language == "ar"
+        view.text = SahlPrayerStateClient.resolveRemembranceText(state.isFriday, ar)
+        view.visibility = View.VISIBLE
     }
 
     override fun onPause() {
