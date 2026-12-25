@@ -2,6 +2,7 @@ package com.sahl.tools
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
@@ -483,7 +484,7 @@ class LinkPopupActivity : Activity() {
             isClickable = true
             isFocusable = true
             isEnabled = true
-            minHeight = dp(30)
+            minimumHeight = dp(30)
             setPadding(dp(9), dp(5), dp(9), dp(5))
             background = SahlLinkUi.rippleBg(
                 this@LinkPopupActivity, SahlLinkUi.SURFACE, 12, SahlLinkUi.BORDER
