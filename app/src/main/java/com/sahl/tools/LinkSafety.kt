@@ -93,23 +93,36 @@ object LinkSafety {
     /** If the link downloads a file instead of opening a page, says what kind. Blocking (asks the server). */
     fun download(url: String): String? = downloadExt(url) ?: downloadHead(url)
 
-    fun normHost(host: String) = host.trim().lowercase().removePrefix("www.")
+    /** Canonical hostname key. Preserve www and every subdomain: trust is exact-host only. */
+    fun normHost(host: String) = host.trim().lowercase().removeSuffix(".")
 
     fun trustedDomains(c: Context): Set<String> =
         Tools.prefs(c).getStringSet("trusted_domains", emptySet())?.toSet() ?: emptySet()
 
+    /** Pure exact-host lookup, shared by persisted lookups and unit tests. */
+    fun isTrustedHost(host: String, trusted: Set<String>): Boolean {
+        val normalized = normHost(host)
+        return normalized.isNotEmpty() && normalized in trusted.map(::normHost).toSet()
+    }
+
+    /** Add/remove one exact host without broadening trust to parent or child domains. */
+    fun toggleTrustedHost(trusted: Set<String>, host: String): Set<String> {
+        val normalized = normHost(host)
+        if (normalized.isEmpty()) return trusted.toSet()
+        val updated = trusted.map(::normHost).toMutableSet()
+        if (!updated.add(normalized)) updated.remove(normalized)
+        return updated
+    }
+
     fun isTrusted(c: Context, url: String): Boolean {
-        val host = normHost(Uri.parse(url).host ?: return false)
-        if (host.isEmpty()) return false
-        val trusted = trustedDomains(c)
-        return trusted.any { d -> host == d || host.endsWith(".$d") }
+        val host = Uri.parse(url).host ?: return false
+        return isTrustedHost(host, trustedDomains(c))
     }
 
     fun trustDomain(c: Context, host: String) {
         val h = normHost(host)
         if (h.isEmpty()) return
-        val s = trustedDomains(c).toMutableSet()
-        s.add(h)
+        val s = trustedDomains(c).toMutableSet().apply { add(h) }
         Tools.prefs(c).edit().putStringSet("trusted_domains", s).apply()
     }
 

@@ -2,7 +2,6 @@ package com.sahl.tools
 
 import android.app.Activity
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
@@ -19,7 +18,6 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -105,7 +103,9 @@ class LinkPopupActivity : Activity() {
     private lateinit var chkVtDot: View
     private lateinit var chkVtVal: TextView
     private lateinit var chkVtAction: TextView
-    private lateinit var trustSwitch: Switch
+    private lateinit var trustButton: LinearLayout
+    private lateinit var trustIcon: ImageView
+    private lateinit var trustLabel: TextView
     private lateinit var safePreviewBtn: LinearLayout
 
     // Views — Pinned Bottom Action Bar
@@ -132,21 +132,7 @@ class LinkPopupActivity : Activity() {
             return
         }
 
-        // Fast-pass trusted domains ONLY when zero offline warnings/downloads exist
-        val quickDeception = OfflineDeceptionDetector.analyze(first)
-        if (LinkSafety.isTrusted(this, first) &&
-            !quickDeception.hasInvisibleChars &&
-            !quickDeception.hasUserInfoSpoof &&
-            !quickDeception.hasPunycodeOrHomograph &&
-            !quickDeception.isExecutableDownload &&
-            quickDeception.impersonatedBrand == null &&
-            !quickDeception.isUnencryptedPublicHttp &&
-            !quickDeception.isShortener &&
-            !OpenPhishStore.isListedOffline(this, first)
-        ) {
-            LinkActivity.openInBrowser(this, LinkCleaner.clean(first)) { finish() }
-            return
-        }
+        // Trusted hosts still run the full inspection pipeline so confirmed threat-feed blocks win.
 
         buildUi()
         inspectUrl(first, resetHardened = true)
@@ -192,14 +178,14 @@ class LinkPopupActivity : Activity() {
             alpha = 0.55f
         }, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = dp(9)
-            bottomMargin = dp(3)
+            topMargin = dp(7)
+            bottomMargin = dp(2)
         })
 
         // 1. Top Bar (status bar inset applied dynamically)
         topBar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(6))
+            setPadding(dp(14), dp(8), dp(14), dp(4))
         }
         val brandBadge = FrameLayout(this).apply {
             background = SahlLinkUi.roundedBg(this@LinkPopupActivity, SahlLinkUi.withAlpha(SahlLinkUi.EMERALD, 0.16f), 10)
@@ -242,11 +228,11 @@ class LinkPopupActivity : Activity() {
         // Middle Content Area (fits above fold with zero scroll; ScrollView only activates if user expands params)
         val contentCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(8))
+            setPadding(dp(12), dp(3), dp(12), dp(4))
         }
 
         // 2. Unified Verdict Header Card
-        verdictCard = SahlLinkUi.cardBox(this, radiusDp = 16, padH = 12, padV = 10)
+        verdictCard = SahlLinkUi.cardBox(this, radiusDp = 16, padH = 12, padV = 9)
         val verdictRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         verdictIconBg = FrameLayout(this).apply {
             background = SahlLinkUi.roundedBg(this@LinkPopupActivity, SahlLinkUi.withAlpha(SahlLinkUi.EMERALD, 0.16f), 12)
@@ -275,7 +261,7 @@ class LinkPopupActivity : Activity() {
         verdictPill = SahlLinkUi.pillChip(this, getString(R.string.sl_pill_checking), SahlLinkUi.EMERALD)
         verdictRow.addView(verdictPill)
         verdictCard.addView(verdictRow)
-        contentCol.addView(verdictCard, cardLp(8))
+        contentCol.addView(verdictCard, cardLp(6))
 
         // 3. Highlighted Domain & Link Type Card
         domainCard = SahlLinkUi.cardBox(this, radiusDp = 16, padH = 12, padV = 10)
@@ -317,7 +303,7 @@ class LinkPopupActivity : Activity() {
         chipsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(7), 0, 0)
+            setPadding(0, dp(5), 0, 0)
         }
         chipsScroll.addView(chipsRow)
         domainCard.addView(chipsScroll)
@@ -327,7 +313,7 @@ class LinkPopupActivity : Activity() {
             setPadding(0, dp(5), 0, 0)
         }
         domainCard.addView(httpsNote)
-        contentCol.addView(domainCard, cardLp(8))
+        contentCol.addView(domainCard, cardLp(6))
 
         // 4. Smart 1-Tap "Recommended Actions" Pill (shown only when >= 1 safe fix exists)
         recActionsCard = LinearLayout(this).apply {
@@ -364,7 +350,7 @@ class LinkPopupActivity : Activity() {
         recTextCol.addView(recActionsTitle)
         recTextCol.addView(recActionsSub)
         recActionsCard.addView(recTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        contentCol.addView(recActionsCard, cardLp(8))
+        contentCol.addView(recActionsCard, cardLp(6))
 
         // Compact "Link Hardened" bar (shown after applying Recommended Actions, with Undo)
         hardenedBar = LinearLayout(this).apply {
@@ -398,7 +384,7 @@ class LinkPopupActivity : Activity() {
         })
         undoBtn.addView(SahlLinkUi.text(this, getString(R.string.sl_fix_undo), 11.5f, SahlLinkUi.TEXT, bold = true))
         hardenedBar.addView(undoBtn)
-        contentCol.addView(hardenedBar, cardLp(8))
+        contentCol.addView(hardenedBar, cardLp(6))
 
         // 5. Collapsed Query Parameters Accordion
         val paramsCard = SahlLinkUi.cardBox(this, radiusDp = 14, padH = 12, padV = 0)
@@ -432,7 +418,7 @@ class LinkPopupActivity : Activity() {
             setPadding(0, 0, 0, dp(10))
         }
         paramsCard.addView(paramsBody)
-        contentCol.addView(paramsCard, cardLp(8))
+        contentCol.addView(paramsCard, cardLp(6))
 
         // 6. Compact Security Checks Card
         val checksCard = SahlLinkUi.cardBox(this, radiusDp = 16, padH = 12, padV = 10)
@@ -456,7 +442,7 @@ class LinkPopupActivity : Activity() {
         // VirusTotal row with optional compact Scan button
         val vtRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(3), 0, dp(3))
         }
         chkVtDot = SahlLinkUi.statusDot(this, SahlLinkUi.SUB, 8)
         vtRow.addView(chkVtDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
@@ -491,24 +477,39 @@ class LinkPopupActivity : Activity() {
         })
 
         val secondaryRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        trustSwitch = Switch(this).apply {
-            typeface = sahlFont()
-            textSize = 12f
-            setTextColor(SahlLinkUi.SUB)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            thumbTintList = ColorStateList.valueOf(SahlLinkUi.EMERALD)
-            trackTintList = ColorStateList.valueOf(SahlLinkUi.BORDER)
-            setOnCheckedChangeListener { _, checked ->
-                val dom = deception.registrableDomain.ifEmpty { deception.host }
-                if (dom.isNotEmpty()) {
-                    if (checked) LinkSafety.trustDomain(this@LinkPopupActivity, dom)
-                    else LinkSafety.untrustDomain(this@LinkPopupActivity, dom)
+        trustButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            isEnabled = true
+            minHeight = dp(30)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = SahlLinkUi.rippleBg(
+                this@LinkPopupActivity, SahlLinkUi.SURFACE, 12, SahlLinkUi.BORDER
+            )
+            setOnClickListener {
+                val host = deception.host.ifEmpty { deception.registrableDomain }
+                if (host.isNotEmpty()) {
+                    if (LinkSafety.isTrusted(this@LinkPopupActivity, currentUrl())) {
+                        LinkSafety.untrustDomain(this@LinkPopupActivity, host)
+                    } else {
+                        LinkSafety.trustDomain(this@LinkPopupActivity, host)
+                    }
                     renderAll()
                 }
             }
         }
-        secondaryRow.addView(trustSwitch, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        trustIcon = SahlLinkUi.icon(this, R.drawable.ic_shield_check, 14, SahlLinkUi.GOLD)
+        trustButton.addView(trustIcon, LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+            marginEnd = dp(5)
+        })
+        trustLabel = SahlLinkUi.text(this, "", 11.5f, SahlLinkUi.TEXT, bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        trustButton.addView(trustLabel)
+        secondaryRow.addView(trustButton, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
             marginEnd = dp(6)
         })
 
@@ -1228,24 +1229,29 @@ class LinkPopupActivity : Activity() {
             }
         }
 
-        // Secondary footer: Always trust <domain> + Safe Preview (shown on Caution/Danger or unfamiliar domains)
-        val dom = deception.registrableDomain.ifEmpty { deception.host }
-        if (dom.isNotEmpty()) {
-            trustSwitch.visibility = View.VISIBLE
-            trustSwitch.text = getString(R.string.sl_always_trust, dom)
-            if (trustSwitch.isChecked != trusted) {
-                trustSwitch.setOnCheckedChangeListener(null)
-                trustSwitch.isChecked = trusted
-                trustSwitch.setOnCheckedChangeListener { _, checked ->
-                    if (checked) LinkSafety.trustDomain(this@LinkPopupActivity, dom)
-                    else LinkSafety.untrustDomain(this@LinkPopupActivity, dom)
-                    renderAll()
-                }
-            }
+        // Exact-host trust control remains interactive in every verdict / scan state.
+        val host = deception.host.ifEmpty { deception.registrableDomain }
+        if (host.isNotEmpty()) {
+            trustButton.visibility = View.VISIBLE
+            trustButton.isEnabled = true
+            trustButton.isClickable = true
+            trustLabel.text = if (trusted) getString(R.string.sl_trusted_host, host)
+                else getString(R.string.sl_always_trust, host)
+            val accent = if (trusted) SahlLinkUi.EMERALD else SahlLinkUi.GOLD
+            trustIcon.setColorFilter(accent)
+            trustLabel.setTextColor(if (trusted) SahlLinkUi.EMERALD else SahlLinkUi.TEXT)
+            trustButton.background = SahlLinkUi.rippleBg(
+                this,
+                if (trusted) SahlLinkUi.withAlpha(SahlLinkUi.EMERALD, 0.13f) else SahlLinkUi.SURFACE,
+                12,
+                SahlLinkUi.withAlpha(accent, 0.55f)
+            )
+            trustIcon.setImageResource(if (trusted) R.drawable.ic_shield_check else R.drawable.ic_shield)
         } else {
-            trustSwitch.visibility = View.GONE
+            trustButton.visibility = View.GONE
         }
 
+        val dom = host
         val showSafePreview = dom.isNotEmpty() && !deception.isPrivateOrLocalHost &&
             (currentVerdict.level != LinkVerdictLevel.SAFE || !trusted)
         safePreviewBtn.visibility = if (showSafePreview) View.VISIBLE else View.GONE
