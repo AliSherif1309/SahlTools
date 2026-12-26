@@ -276,10 +276,10 @@ object ScamGuard {
         val updated = listOf(entry) + log(c).take(99)
         Tools.prefs(c).edit().putString("sg_log", JSONArray(updated).toString()).apply()
 
-        postWarning(c, title, assessment)
+        postWarning(c, title, assessment, embeddedUrls.firstOrNull())
     }
 
-    private fun postWarning(c: Context, sender: String, assessment: ScamAssessment) {
+    private fun postWarning(c: Context, sender: String, assessment: ScamAssessment, firstUrl: String? = null) {
         val nm = c.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
             NotificationChannel("scam_guard", c.getString(R.string.sg_t), NotificationManager.IMPORTANCE_HIGH)
@@ -300,6 +300,16 @@ object ScamGuard {
             .setContentText(subtitle)
             .setContentIntent(open)
             .setAutoCancel(true)
+        if (!firstUrl.isNullOrBlank()) {
+            val inspectIntent = Intent(c, LinkPopupActivity::class.java)
+                .putExtra("url", firstUrl)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val inspectPi = PendingIntent.getActivity(
+                c, 4211 + (System.currentTimeMillis() % 40).toInt(), inspectIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(Notification.Action.Builder(null, c.getString(R.string.sg_inspect_link), inspectPi).build())
+        }
         SahlNotifCard.applyScamAlert(
             ctx = c,
             b = builder,

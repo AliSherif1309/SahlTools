@@ -45,6 +45,9 @@ class MainActivity : Activity() {
     private var shizukuVal: TextView? = null
     private var freezerPill: LinearLayout? = null
     private var freezerVal: TextView? = null
+    private var focusPill: LinearLayout? = null
+    private var focusVal: TextView? = null
+    private var activeNowBox: LinearLayout? = null
     private var gentleRemembranceView: TextView? = null
     private var lastPrayerState: SahlPrayerStateClient.PrayerState = SahlPrayerStateClient.standaloneFallback()
     private var receiverRegistered = false
@@ -289,7 +292,15 @@ class MainActivity : Activity() {
             list.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
 
-        // Live 3-pill Status Strip (refreshed only in onResume, zero background loops)
+        // Active Now banner (only visible when >= 1 tool/service is actively running)
+        activeNowBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutTransition = android.animation.LayoutTransition()
+        }
+        list.addView(activeNowBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+        // Live 2x2 Bento Hero Control Deck (refreshed only in onResume / state changes)
         list.addView(buildStatusStripCard(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         // Search + category shortcuts
@@ -469,51 +480,66 @@ class MainActivity : Activity() {
         sahlButton(label, style, onTap)
 
     private fun buildStatusStripCard(): LinearLayout {
-        val stripCard = card().apply {
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val deck = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
 
-        fun makePill(titleRes: Int, onTap: () -> Unit): Pair<LinearLayout, TextView> {
+        fun makeTile(titleRes: Int, iconRes: Int, onTap: () -> Unit): Pair<LinearLayout, TextView> {
             val pill = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener { onTap() }
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                elevation = dp(1).toFloat()
+                setOnClickListener { it.sahlHaptic(); onTap() }
             }
-            pill.addView(text(getString(titleRes), 11.5f, R.color.sub, true).apply {
+            val top = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            top.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(getColor(R.color.emerald))
+            }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
+            top.addView(text(getString(titleRes), 13.5f, R.color.text, true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-            })
-            val valTv = text("", 12.5f, R.color.text, true).apply {
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            pill.addView(top)
+            val valTv = text("", 12.5f, R.color.sub, true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-                setPadding(0, dp(2), 0, 0)
+                setPadding(0, dp(6), 0, 0)
             }
             pill.addView(valTv)
             return pill to valTv
         }
 
-        val (nsPill, nsVal) = makePill(R.string.status_net_shield) { toggleNetShieldFromStrip() }
-        val (shPill, shVal) = makePill(R.string.status_shizuku) { handleShizukuPillTap() }
-        val (frPill, frVal) = makePill(R.string.status_freezer) {
+        val (nsPill, nsVal) = makeTile(R.string.status_net_shield, R.drawable.ic_wifi) { toggleNetShieldFromStrip() }
+        val (frPill, frVal) = makeTile(R.string.status_freezer, R.drawable.ic_freeze) {
             startActivity(Intent(this, FreezerActivity::class.java))
         }
-        netShieldPill = nsPill; netShieldVal = nsVal
-        shizukuPill = shPill; shizukuVal = shVal
-        freezerPill = frPill; freezerVal = frVal
+        val (foPill, foVal) = makeTile(R.string.fo_t, R.drawable.ic_focus) {
+            startActivity(Intent(this, FocusActivity::class.java))
+        }
+        val (shPill, shVal) = makeTile(R.string.status_shizuku, R.drawable.ic_shield) { handleShizukuPillTap() }
 
-        row.addView(nsPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
-        row.addView(shPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
-        row.addView(frPill, LinearLayout.LayoutParams(0, -2, 1f))
-        stripCard.addView(row)
+        netShieldPill = nsPill; netShieldVal = nsVal
+        freezerPill = frPill; freezerVal = frVal
+        focusPill = foPill; focusVal = foVal
+        shizukuPill = shPill; shizukuVal = shVal
+
+        deck.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(nsPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+            addView(frPill, LinearLayout.LayoutParams(0, -2, 1f))
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        deck.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(foPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+            addView(shPill, LinearLayout.LayoutParams(0, -2, 1f))
+        })
+
         refreshStatusStrip()
-        return stripCard
+        return deck
     }
 
     private fun styleStatusPill(pill: LinearLayout?, valTv: TextView?, labelText: String, accentColor: Int, active: Boolean) {
@@ -522,15 +548,74 @@ class MainActivity : Activity() {
         tv.text = labelText
         tv.setTextColor(accentColor)
         val contentBg = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
-            setColor(getColor(if (active) R.color.tonal else R.color.bg))
+            cornerRadius = dp(18).toFloat()
+            setColor(getColor(if (active) R.color.tonal else R.color.card))
             setStroke(dp(1), if (active) accentColor else getColor(R.color.line))
         }
         val mask = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = dp(18).toFloat()
             setColor(Color.WHITE)
         }
         p.background = RippleDrawable(ColorStateList.valueOf(getColor(R.color.ripple)), contentBg, mask)
+    }
+
+    private fun renderActiveNow() {
+        val box = activeNowBox ?: return
+        box.removeAllViews()
+        val running = ArrayList<Pair<String, () -> Unit>>()
+        val vpnState = WifiFixRuntimeState.status.value
+        if (vpnState == BypassState.RUNNING || vpnState == BypassState.STARTING) {
+            running.add(getString(R.string.wf_shield_title) to { toggleNetShieldFromStrip() })
+        }
+        if (Focus.running(this) != 0L) {
+            running.add(getString(R.string.fo_t) to { Focus.stop(this); sync() })
+        }
+        if (FloatingNotesService.isOn(this)) {
+            running.add(getString(R.string.fn_t) to {
+                FloatingNotesService.stop(this)
+                window.decorView.postDelayed({ if (!isFinishing && !isDestroyed) sync() }, 200)
+            })
+        }
+        for (k in listOf(Tools.SCREEN, Tools.VOLUME, Tools.TOUCH, Tools.TIMER, Tools.FLASH, Tools.DIM)) {
+            if (Tools.isOn(this, k)) {
+                running.add(getString(Tools.title(k)) to { Tools.toggle(this, k); sync() })
+            }
+        }
+        if (running.isEmpty()) {
+            box.visibility = View.GONE
+            return
+        }
+        box.visibility = View.VISIBLE
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(getColor(R.color.tonal))
+                setStroke(dp(1), getColor(R.color.emerald))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        banner.addView(text("●  " + getString(R.string.home_active_now), 12.5f, R.color.emerald, true).apply {
+            setPadding(0, 0, 0, dp(6))
+        })
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((name, stopAction) in running) {
+            chipRow.addView(
+                sahlButton("$name  ✕", SahlButtonStyle.OUTLINED) {
+                    stopAction()
+                }.apply {
+                    textSize = 12f
+                    minimumHeight = dp(32)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                },
+                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+            )
+        }
+        banner.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipRow)
+        })
+        box.addView(banner)
     }
 
     private fun refreshStatusStrip() {
@@ -567,6 +652,17 @@ class MainActivity : Activity() {
             if (frozen > 0) emerald else muted,
             frozen > 0
         )
+
+        val focusActive = Focus.running(this) != 0L
+        val todayMin = Focus.minutesOn(this, 0)
+        styleStatusPill(
+            focusPill,
+            focusVal,
+            if (focusActive) "● " + getString(R.string.status_active) else Focus.hm(todayMin),
+            if (focusActive) emerald else muted,
+            focusActive
+        )
+        renderActiveNow()
     }
 
     private fun toggleNetShieldFromStrip() {
@@ -694,6 +790,10 @@ class MainActivity : Activity() {
             R.string.open to { startActivity(Intent(this, LauncherActivity::class.java)) })
         add(R.string.deeplink_t, R.string.deeplink_d, R.drawable.ic_link,
             R.string.open to { startActivity(Intent(this, DeepLinkActivity::class.java)) })
+        add(R.string.apk_t, R.string.apk_d, R.drawable.ic_apps,
+            R.string.open to { startActivity(Intent(this, ApkExtractorActivity::class.java)) })
+        add(R.string.bat_t, R.string.bat_d, R.drawable.ic_flash,
+            R.string.open to { startActivity(Intent(this, BatteryInspectorActivity::class.java)) })
         currentTitle = "📶  " + getString(R.string.sec_net)
         current = section(col, currentTitle)
         add(R.string.wifi_t, R.string.wifi_d, R.drawable.ic_wifi,
@@ -710,6 +810,8 @@ class MainActivity : Activity() {
         current = section(col, currentTitle)
         add(R.string.photo_t, R.string.photo_d, R.drawable.ic_photo,
             R.string.pick_photos to { startActivity(Intent(this, PickPhotosActivity::class.java)) })
+        add(R.string.chk_t, R.string.chk_d, R.drawable.ic_shield_check,
+            R.string.open to { startActivity(Intent(this, ChecksumActivity::class.java)) })
         add(R.string.save_t, R.string.save_d, R.drawable.ic_save)
         currentTitle = "✍  " + getString(R.string.sec_writing)
         current = section(col, currentTitle)
@@ -725,6 +827,8 @@ class MainActivity : Activity() {
         add(R.string.th_t, R.string.th_d, R.drawable.ic_note,
             R.string.open to { startActivity(Intent(this, TextHelperActivity::class.java)) },
             R.string.add_tile to { addTile(ClipboardTile::class.java, R.string.th_clear_clip, R.drawable.ic_note) })
+        add(R.string.snip_t, R.string.snip_d, R.drawable.ic_copy,
+            R.string.open to { startActivity(Intent(this, SnippetsActivity::class.java)) })
         add(R.string.otp_t, R.string.otp_d, R.drawable.ic_otp,
             R.string.open to { startActivity(Intent(this, OtpAutoCopyActivity::class.java)) })
         currentTitle = "🎯  " + getString(R.string.sec_focus)

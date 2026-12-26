@@ -135,11 +135,48 @@ fun Activity.applySahlSystemBars() {
     }
 }
 
-/** A full screen with a title, ready for content; returns the column to add views to. */
+/** Subtle tactile feedback on toggles and quick actions. */
+fun View.sahlHaptic() {
+    try { performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) } catch (_: Throwable) {}
+}
+
+/** A full screen with a back button, Emerald title, and subtle gold accent bar; returns the content column. */
 fun Activity.sahlScreen(title: String): LinearLayout {
     applySahlSystemBars()
-    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(32)) }
-    col.addView(label(title, 26f, R.color.emerald, true).apply { setPadding(0, 0, 0, dp(12)) })
+    val col = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(14), dp(16), dp(32))
+    }
+    val topBar = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, 0, 0, dp(10))
+    }
+    val backBtn = android.widget.ImageView(this).apply {
+        setImageResource(R.drawable.ic_back)
+        imageTintList = ColorStateList.valueOf(getColor(R.color.text))
+        val pad = dp(9)
+        setPadding(pad, pad, pad, pad)
+        val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+        background = RippleDrawable(
+            ColorStateList.valueOf(getColor(R.color.ripple)),
+            GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(getColor(R.color.tonal)) },
+            mask
+        )
+        contentDescription = getString(android.R.string.cancel)
+        setOnClickListener { it.sahlHaptic(); finish() }
+    }
+    topBar.addView(backBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) })
+    val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    titleCol.addView(label(title, 22f, R.color.emerald, true).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    })
+    titleCol.addView(View(this).apply {
+        background = rounded(R.color.gold, 2)
+    }, LinearLayout.LayoutParams(dp(34), dp(3)).apply { topMargin = dp(2) })
+    topBar.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+    col.addView(topBar)
     val sv = ScrollView(this).apply { clipToPadding = false; addView(col) }
     setContentView(sv)
     sv.applySafeInsets(includeIme = true)

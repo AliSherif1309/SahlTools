@@ -642,8 +642,32 @@ class DigestActivity : Activity() {
             typeface = sahlFont(); textSize = 14.5f; setTextColor(getColor(R.color.text))
             setPadding(0, dp(6), 0, dp(6))
             isChecked = DigestPrefs.quietNight(this@DigestActivity)
-            setOnCheckedChangeListener { _, on -> DigestPrefs.setQuietNight(this@DigestActivity, on) }
+            setOnCheckedChangeListener { _, on ->
+                DigestPrefs.setQuietNight(this@DigestActivity, on)
+                dlg.dismiss()
+                showSettingsDialog()
+            }
         })
+
+        if (DigestPrefs.quietNight(this)) {
+            val sMin = DigestPrefs.quietNightStartMin(this)
+            val eMin = DigestPrefs.quietNightEndMin(this)
+            fun fmtMin(m: Int) = String.format(java.util.Locale.US, "%02d:%02d", m / 60, m % 60)
+            box.addView(row(
+                sahlButton(getString(R.string.cg_quiet_from, fmtMin(sMin))) {
+                    TimePickerDialog(this, { _, hr, mn ->
+                        DigestPrefs.setQuietNightTimes(this, hr * 60 + mn, eMin)
+                        dlg.dismiss(); showSettingsDialog()
+                    }, sMin / 60, sMin % 60, true).show()
+                },
+                sahlButton(getString(R.string.cg_quiet_to, fmtMin(eMin))) {
+                    TimePickerDialog(this, { _, hr, mn ->
+                        DigestPrefs.setQuietNightTimes(this, sMin, hr * 60 + mn)
+                        dlg.dismiss(); showSettingsDialog()
+                    }, eMin / 60, eMin % 60, true).show()
+                }
+            ))
+        }
 
         box.addView(sahlButton(getString(R.string.dg_retention, DigestPrefs.retentionDays(this))) {
             val choices = arrayOf("7", "14", "30", "60", "90")

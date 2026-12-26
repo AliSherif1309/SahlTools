@@ -166,6 +166,9 @@ class TextHelperActivity : Activity() {
         })
 
         col.addSpaced(card().apply {
+            addView(sahlButton("📌  " + getString(R.string.snip_t)) {
+                startActivity(Intent(this@TextHelperActivity, SnippetsActivity::class.java))
+            })
             addView(sahlButton("🧹  " + getString(R.string.th_clear_clip)) {
                 TextTools.clearClipboard(this@TextHelperActivity)
                 Toast.makeText(this@TextHelperActivity, R.string.th_clip_cleared, Toast.LENGTH_SHORT).show()

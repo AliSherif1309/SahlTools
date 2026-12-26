@@ -194,6 +194,10 @@
             <intent-filter><action android:name="android.support.customtabs.action.CustomTabsService" /></intent-filter>
         </service>
         <activity android:name=".SpeedActivity" android:exported="false" android:label="@string/speed_t" />
+        <activity android:name=".BatteryInspectorActivity" android:exported="false" android:label="@string/bat_t" />
+        <activity android:name=".ChecksumActivity" android:exported="false" android:label="@string/chk_t" />
+        <activity android:name=".ApkExtractorActivity" android:exported="false" android:label="@string/apk_t" />
+        <activity android:name=".SnippetsActivity" android:exported="false" android:label="@string/snip_t" />
         <activity android:name=".NetworkDiagnosticActivity" android:exported="false" android:label="@string/net_diag_t" android:windowSoftInputMode="adjustResize" />
         <service android:name=".SahlWifiFixVpnService" android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE"

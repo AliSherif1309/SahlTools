@@ -301,14 +301,27 @@ class NotesActivity : Activity() {
                         setTextColor(NoteColors.DARK_TEXT); background = null; setSingleLine()
                         addTextChangedListener(object : TextWatcher {
                             override fun afterTextChanged(s: Editable?) {
-                                checklistDraft[idx] = checklistDraft[idx].first to (s?.toString() ?: "")
-                                h.removeCallbacks(autosaveRunnable)
-                                h.postDelayed(autosaveRunnable, 600L)
+                                if (idx < checklistDraft.size) {
+                                    checklistDraft[idx] = checklistDraft[idx].first to (s?.toString() ?: "")
+                                    h.removeCallbacks(autosaveRunnable)
+                                    h.postDelayed(autosaveRunnable, 600L)
+                                }
                             }
                             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                         })
                     }, LinearLayout.LayoutParams(0, -2, 1f))
+                    r.addView(label("✕", 16f, R.color.sub, true).apply {
+                        setPadding(dp(8), dp(4), dp(4), dp(4))
+                        setOnClickListener {
+                            if (idx < checklistDraft.size) {
+                                checklistDraft.removeAt(idx)
+                                if (checklistDraft.isEmpty()) checklistDraft.add(false to "")
+                                saveEditorNow()
+                                rebuild()
+                            }
+                        }
+                    })
                     clBox.addView(r)
                 }
                 clBox.addView(sahlButton("＋ " + getString(R.string.fn_add_item)) {

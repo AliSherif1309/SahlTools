@@ -54,10 +54,18 @@ object Focus {
     /** Optional session length in minutes (0 = open-ended). */
     fun lengthMin(c: Context) = p(c).getInt("focus_len", 0)
 
+    fun deepWork(c: Context) = p(c).getBoolean("focus_deep_work", false)
+
     fun start(c: Context) {
         if (running(c) == 0L) {
             p(c).edit().putLong("focus_start", System.currentTimeMillis()).putBoolean("focus_goal_told", minutesOn(c, 0) >= goalMin(c)).apply()
-            if (p(c).getBoolean("focus_dnd", false)) enableDnd(c)
+            if (p(c).getBoolean("focus_dnd", false) || deepWork(c)) enableDnd(c)
+            if (deepWork(c)) {
+                p(c).edit().putBoolean("focus_dw_active", true).apply()
+                if (Shell.ready()) {
+                    Thread { try { Freezer.freezeAll(c.applicationContext) } catch (_: Throwable) {} }.start()
+                }
+            }
         }
         notify(c)
         schedule(c)
@@ -139,6 +147,7 @@ object Focus {
         cancelAlarms(c)
         if (flushDigest) {
             restoreDnd(c)
+            p(c).edit().putBoolean("focus_dw_active", false).apply()
             DigestScheduler.flushQuietBatch(c)
         }
         FocusTile.refresh(c)
@@ -267,6 +276,7 @@ class FocusActivity : Activity() {
     private val h = Handler(Looper.getMainLooper())
     private lateinit var col: LinearLayout
     private lateinit var timer: TextView
+    private var ringView: FocusRingView? = null
     private var lenLeftLabel: TextView? = null
     private lateinit var goalBar: ProgressBar
     private lateinit var goalText: TextView
@@ -291,8 +301,19 @@ class FocusActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             addView(label(if (running) "● " + getString(R.string.fo_now, Focus.activity(this@FocusActivity)) else getString(R.string.fo_ready),
                 15f, if (running) R.color.emerald else R.color.sub, true).apply { gravity = Gravity.CENTER })
-            timer = label("00:00", 56f, R.color.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(8)) }
-            addView(timer, LinearLayout.LayoutParams(-1, -2))
+            val ringBox = android.widget.FrameLayout(this@FocusActivity)
+            ringView = FocusRingView(this@FocusActivity)
+            ringBox.addView(ringView, android.widget.FrameLayout.LayoutParams(dp(190), dp(190), Gravity.CENTER))
+            timer = label("00:00", 42f, R.color.text, true).apply {
+                gravity = Gravity.CENTER
+                textDirection = View.TEXT_DIRECTION_LTR
+            }
+            ringBox.addView(timer, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            addView(ringBox, LinearLayout.LayoutParams(dp(196), dp(196)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+                bottomMargin = dp(10)
+            })
             val big = label(getString(if (running) R.string.fo_stop else R.string.fo_start), 20f, R.color.card, true).apply {
                 gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)); background = rounded(if (running) R.color.gold else R.color.emerald, 28)
                 setOnClickListener {
@@ -393,6 +414,14 @@ class FocusActivity : Activity() {
                 setOnCheckedChangeListener { _, on -> Tools.prefs(this@FocusActivity).edit().putBoolean("focus_awake", on).apply(); draw() }
             })
             addView(android.widget.Switch(this@FocusActivity).apply {
+                text = getString(R.string.fo_deep_work); typeface = sahlFont(); setTextColor(getColor(R.color.text))
+                isChecked = Focus.deepWork(this@FocusActivity)
+                setOnCheckedChangeListener { _, on ->
+                    Tools.prefs(this@FocusActivity).edit().putBoolean("focus_deep_work", on).apply()
+                    if (on) DigestPrefs.setQuietDuringFocus(this@FocusActivity, true)
+                }
+            })
+            addView(android.widget.Switch(this@FocusActivity).apply {
                 text = getString(R.string.fo_dnd_opt); typeface = sahlFont(); setTextColor(getColor(R.color.text))
                 isChecked = Tools.prefs(this@FocusActivity).getBoolean("focus_dnd", false)
                 setOnCheckedChangeListener { _, on ->
@@ -466,13 +495,20 @@ class FocusActivity : Activity() {
     private fun update() {
         val r = Focus.running(this)
         val now = System.currentTimeMillis()
-        timer.text = Focus.fmt(if (r == 0L) 0 else now - r)
+        val elapsed = if (r == 0L) 0L else now - r
+        timer.text = Focus.fmt(elapsed)
         val len = Focus.lengthMin(this)
+        val today = Focus.minutesOn(this, 0); val goal = Focus.goalMin(this)
+        val ringFrac = when {
+            r != 0L && len > 0 -> (elapsed / (len * 60_000f)).coerceIn(0f, 1f)
+            goal > 0 -> (today.toFloat() / goal.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        ringView?.setProgress(ringFrac, r != 0L)
         if (r != 0L && len > 0) {
             val left = r + len * 60_000L - now
             lenLeftLabel?.text = if (left > 0) getString(R.string.fo_len_left, Focus.fmt(left)) else getString(R.string.fo_len_done_t)
         }
-        val today = Focus.minutesOn(this, 0); val goal = Focus.goalMin(this)
         goalBar.progress = (today * 100 / goal.coerceAtLeast(1)).toInt().coerceAtMost(100)
         goalText.text = if (today >= goal) "✓ " + getString(R.string.fo_goal_done, Focus.hm(today))
                         else getString(R.string.fo_goal_left, Focus.hm(today), Focus.hm(goal.toLong()), Focus.hm(goal - today))
