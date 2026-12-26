@@ -9,9 +9,9 @@ android {
         applicationId = "com.sahl.tools"
         minSdk = 26
         targetSdk = 35
-        // Gentle Remembrance integration & SahlLink always-trust release v1.86
-        versionCode = 86
-        versionName = "1.86"
+        // SahlTools full audit & 10x upgrade release v1.87
+        versionCode = 87
+        versionName = "1.87"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
