@@ -107,8 +107,37 @@ fun Context.card() = LinearLayout(this).apply {
     elevation = dp(2).toFloat()
 }
 
+/** Applies Sahl light/dark system-bar appearance cleanly on Android 10–15 edge-to-edge. */
+fun Activity.applySahlSystemBars() {
+    val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+        android.content.res.Configuration.UI_MODE_NIGHT_YES
+    val bg = getColor(R.color.bg)
+    @Suppress("DEPRECATION")
+    run {
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+    }
+    val decor = window.decorView
+    if (android.os.Build.VERSION.SDK_INT >= 30) {
+        val flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        try {
+            decor.windowInsetsController?.setSystemBarsAppearance(if (!night) flags else 0, flags)
+        } catch (_: Throwable) {
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        var v = decor.systemUiVisibility
+        @Suppress("DEPRECATION")
+        v = if (!night) v or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else v and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+        @Suppress("DEPRECATION")
+        decor.systemUiVisibility = v
+    }
+}
+
 /** A full screen with a title, ready for content; returns the column to add views to. */
 fun Activity.sahlScreen(title: String): LinearLayout {
+    applySahlSystemBars()
     val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(32)) }
     col.addView(label(title, 26f, R.color.emerald, true).apply { setPadding(0, 0, 0, dp(12)) })
     val sv = ScrollView(this).apply { clipToPadding = false; addView(col) }
@@ -133,6 +162,18 @@ fun Context.copy(text: String) {
     Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
 }
 
+/** Copies sensitive secrets (Wi-Fi passwords, OTPs) with Android 13+ EXTRA_IS_SENSITIVE masking. */
+fun Context.copySensitive(text: String, showToast: Boolean = true) {
+    val clip = ClipData.newPlainText("Sahl", text)
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    if (showToast) Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
+}
+
 fun Context.shareText(text: String) = startActivity(Intent.createChooser(
     Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
 
@@ -141,20 +182,24 @@ fun Context.openLink(text: String) = try {
     else startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(text)))
 } catch (_: Exception) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
 
-/** A dialog in the Sahl colours (works in dark mode): title, content, and our own buttons. */
+/** A dialog in the Sahl colours (works in dark mode): pinned title & action bar, scrollable content. */
 fun Context.sahlDialog(title: String, content: android.view.View, vararg buttons: Pair<String, (android.app.AlertDialog) -> Unit>): android.app.AlertDialog {
     val col = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(20), dp(18), dp(20), dp(14))
     }
     col.addView(label(title, 20f, R.color.text, true).apply { setPadding(0, 0, 0, dp(10)) })
-    col.addView(content)
+    val bodyScroll = ScrollView(this).apply {
+        isScrollbarFadingEnabled = false
+        addView(content)
+    }
+    col.addView(bodyScroll, LinearLayout.LayoutParams(-1, 0, 1f))
     val bar = LinearLayout(this).apply {
         gravity = Gravity.END
         setPadding(0, dp(14), 0, 0)
     }
     col.addView(bar, LinearLayout.LayoutParams(-1, -2))
-    val d = android.app.AlertDialog.Builder(this).setView(ScrollView(this).apply { addView(col) }).create()
+    val d = android.app.AlertDialog.Builder(this).setView(col).create()
     for ((idx, pair) in buttons.withIndex()) {
         val (t, act) = pair
         bar.addView(

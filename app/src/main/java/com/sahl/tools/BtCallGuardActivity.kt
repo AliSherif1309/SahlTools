@@ -71,6 +71,16 @@ class BtCallGuardActivity : Activity() {
     private var receiverRegistered = false
     private var pendingSelectedMac: String? = null
     private var pendingSelectedName: String? = null
+    private var lastCompletedBindingKey: String? = null
+    private var lastCompletedBindingAtMs: Long = 0L
+    private var activePickerDialog: Dialog? = null
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        try { activePickerDialog?.dismiss() } catch (_: Throwable) {}
+        activePickerDialog = null
+        super.onDestroy()
+    }
 
     // Hero / Auto-Arm views
     private lateinit var heroStatusTitle: TextView
@@ -806,6 +816,7 @@ class BtCallGuardActivity : Activity() {
 
         renderList()
 
+        sheet.applySafeInsets()
         dialog.setContentView(sheet)
         dialog.window?.let { w ->
             w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -813,6 +824,9 @@ class BtCallGuardActivity : Activity() {
             w.setGravity(Gravity.BOTTOM)
             w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
         }
+        try { activePickerDialog?.dismiss() } catch (_: Throwable) {}
+        activePickerDialog = dialog
+        dialog.setOnDismissListener { if (activePickerDialog === dialog) activePickerDialog = null }
         dialog.show()
     }
 
@@ -872,7 +886,9 @@ class BtCallGuardActivity : Activity() {
                     val name = associationInfo.displayName?.toString()
                     if (!mac.isNullOrBlank()) {
                         runOnUiThread {
-                            completeHeadsetBinding(mac, name, associationInfo.id)
+                            if (!isFinishing && !isDestroyed) {
+                                completeHeadsetBinding(mac, name, associationInfo.id)
+                            }
                         }
                     }
                 }
@@ -881,13 +897,14 @@ class BtCallGuardActivity : Activity() {
             @Deprecated("Deprecated in Android 13; used on Android 12")
             @Suppress("DEPRECATION")
             override fun onDeviceFound(chooserLauncher: IntentSender) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && !isFinishing && !isDestroyed) {
                     launchIntentSender(chooserLauncher)
                 }
             }
 
             override fun onFailure(error: CharSequence?) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     pendingSelectedMac = null
                     pendingSelectedName = null
                     val msg = error?.toString()?.takeIf { it.isNotBlank() }
@@ -941,6 +958,16 @@ class BtCallGuardActivity : Activity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val normalized = BtCallGuardLogic.normalizeMac(mac) ?: return
 
+        // On Android 13+, both onAssociationCreated() and onActivityResult(REQ_COMPANION_SELECT)
+        // fire for the same pairing flow; deduplicate the second call cleanly.
+        val bindingKey = "$normalized:$associationId"
+        val nowMs = System.currentTimeMillis()
+        if (lastCompletedBindingKey == bindingKey && (nowMs - lastCompletedBindingAtMs) < 5_000L) {
+            return
+        }
+        lastCompletedBindingKey = bindingKey
+        lastCompletedBindingAtMs = nowMs
+
         val preferredName = if (pendingSelectedMac == normalized) pendingSelectedName else null
         pendingSelectedMac = null
         pendingSelectedName = null
@@ -952,9 +979,10 @@ class BtCallGuardActivity : Activity() {
             fallbackLabel = getString(R.string.bt_headset_generic),
         )
 
-        // Clean up any previous bound headset before binding the new one
+        // Clean up any previous bound headset (or stale duplicate CDM association) before binding
         val previousMac = BtCallGuardPrefs.boundMac(this)
-        if (previousMac != null && previousMac != normalized) {
+        val previousAssocId = BtCallGuardPrefs.boundAssociationId(this)
+        if (previousMac != null && (previousMac != normalized || (associationId >= 0 && previousAssocId >= 0 && previousAssocId != associationId))) {
             unbindCurrentHeadset(stopServiceIfAuto = false)
         }
 

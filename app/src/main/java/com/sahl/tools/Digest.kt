@@ -79,7 +79,15 @@ object DigestPrefs {
     fun hour(c: Context) = Tools.prefs(c).getInt("dg_hour", 21).coerceIn(0, 23)
     fun minute(c: Context) = Tools.prefs(c).getInt("dg_min", 0).coerceIn(0, 59)
     fun setTime(c: Context, h: Int, m: Int) {
-        Tools.prefs(c).edit().putInt("dg_hour", h.coerceIn(0, 23)).putInt("dg_min", m.coerceIn(0, 59)).apply()
+        val ch = h.coerceIn(0, 23)
+        val cm = m.coerceIn(0, 59)
+        val existing = times(c)
+        val updated = if (existing.size <= 1) listOf(ch to cm) else (listOf(ch to cm) + existing.drop(1)).distinct().sortedBy { it.first * 60 + it.second }
+        Tools.prefs(c).edit()
+            .putInt("dg_hour", ch)
+            .putInt("dg_min", cm)
+            .putString("dg_times", updated.joinToString(",") { "${it.first}:${it.second}" })
+            .apply()
         if (enabled(c)) DigestScheduler.scheduleNext(c)
     }
 
@@ -125,13 +133,17 @@ object DigestPrefs {
         Tools.prefs(c).edit().putBoolean("dg_quiet_focus", on).apply()
 
     fun quietNight(c: Context) = Tools.prefs(c).getBoolean("dg_quiet_night", false)
-    fun setQuietNight(c: Context, on: Boolean) =
+    fun setQuietNight(c: Context, on: Boolean) {
         Tools.prefs(c).edit().putBoolean("dg_quiet_night", on).apply()
+        DigestScheduler.scheduleQuietNightFlush(c)
+    }
 
     fun quietNightStartMin(c: Context) = Tools.prefs(c).getInt("dg_quiet_start", 23 * 60).coerceIn(0, 1439)
     fun quietNightEndMin(c: Context) = Tools.prefs(c).getInt("dg_quiet_end", 7 * 60).coerceIn(0, 1439)
-    fun setQuietNightTimes(c: Context, startMin: Int, endMin: Int) =
+    fun setQuietNightTimes(c: Context, startMin: Int, endMin: Int) {
         Tools.prefs(c).edit().putInt("dg_quiet_start", startMin.coerceIn(0, 1439)).putInt("dg_quiet_end", endMin.coerceIn(0, 1439)).apply()
+        DigestScheduler.scheduleQuietNightFlush(c)
+    }
 
     fun isQuietBatchingActive(c: Context): Boolean {
         if (quietDuringFocus(c) && Focus.running(c) != 0L) return true
@@ -262,7 +274,7 @@ class DigestStore private constructor(ctx: Context) :
                     put("body", body)
                     put("category", category)
                     put("posted_at", postedAt)
-                    if (changed && oldStatus == STATUS_SEEN) {
+                    if (changed && oldStatus != STATUS_UNSEEN) {
                         put("status", STATUS_UNSEEN)
                         put("reason", 0)
                         put("removed_at", 0L)
@@ -364,10 +376,11 @@ class DigestStore private constructor(ctx: Context) :
         val words = q.trim().lowercase().split(' ').filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         val out = ArrayList<DigestItem>()
-        val like = "%${words.first()}%"
+        val escaped = words.first().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        val like = "%$escaped%"
         readableDatabase.rawQuery(
             "SELECT id, sbn_key, pkg, app_name, title, body, category, posted_at, day_key, status, reason, removed_at, saved " +
-                "FROM notifs WHERE LOWER(app_name) LIKE ? OR LOWER(title) LIKE ? OR LOWER(body) LIKE ? " +
+                "FROM notifs WHERE LOWER(app_name) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(body) LIKE ? ESCAPE '\\' " +
                 "ORDER BY posted_at DESC LIMIT ?",
             arrayOf(like, like, like, (limit * 3).toString())
         ).use { cur ->
@@ -625,7 +638,11 @@ class SahlDigestListener : NotificationListenerService() {
             category = n.category ?: "",
             postedAt = postMs
         )
-        if (sbn.isClearable && DigestPrefs.isQuietBatchingActive(this) && !DigestPrefs.vipApps(this).contains(sbn.packageName)) {
+        if (sbn.isClearable &&
+            DigestPrefs.isQuietBatchingActive(this) &&
+            !DigestPrefs.vipApps(this).contains(sbn.packageName) &&
+            !DigestPrefs.mutedApps(this).contains(sbn.packageName)
+        ) {
             val prefs = Tools.prefs(this)
             prefs.edit().putInt("dg_batched_count", prefs.getInt("dg_batched_count", 0) + 1).apply()
             try { cancelNotification(sbn.key) } catch (_: Throwable) {}
@@ -674,16 +691,15 @@ class SahlDigestListener : NotificationListenerService() {
 
     private fun resolveAppName(pkg: String): String = try {
         val pm = packageManager
-        val ai = pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+        val ai = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getApplicationInfo(pkg, 0)
+        }
         pm.getApplicationLabel(ai).toString()
     } catch (_: Throwable) {
-        try {
-            @Suppress("DEPRECATION")
-            val ai = packageManager.getApplicationInfo(pkg, 0)
-            packageManager.getApplicationLabel(ai).toString()
-        } catch (_: Throwable) {
-            pkg
-        }
+        pkg
     }
 
     private fun notifyChanged() {
@@ -695,16 +711,48 @@ object DigestScheduler {
     private const val REQ_ALARM = 4101
     private const val REQ_OPEN = 4102
     private const val REQ_MARK_ALL = 4103
+    private const val REQ_QUIET_FLUSH = 4105
     private const val NOTIF_ID = 4101
     private const val CHANNEL_ID = "daily_digest"
+    const val ACTION_QUIET_NIGHT_FLUSH = "com.sahl.tools.DIGEST_QUIET_NIGHT_FLUSH"
 
     fun ensureScheduled(c: Context) {
-        if (!DigestPrefs.enabled(c)) return
+        if (DigestPrefs.enabled(c)) {
+            val pi = PendingIntent.getBroadcast(
+                c, REQ_ALARM, Intent(c, DigestAlarmReceiver::class.java).setAction(ACTION_DIGEST_FIRE),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE
+            )
+            if (pi == null) scheduleNext(c)
+        }
+        if (DigestPrefs.quietNight(c)) {
+            val qpi = PendingIntent.getBroadcast(
+                c, REQ_QUIET_FLUSH, Intent(c, DigestAlarmReceiver::class.java).setAction(ACTION_QUIET_NIGHT_FLUSH),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE
+            )
+            if (qpi == null) scheduleQuietNightFlush(c)
+        }
+    }
+
+    fun scheduleQuietNightFlush(c: Context) {
+        val am = c.getSystemService(AlarmManager::class.java) ?: return
         val pi = PendingIntent.getBroadcast(
-            c, REQ_ALARM, Intent(c, DigestAlarmReceiver::class.java).setAction(ACTION_DIGEST_FIRE),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE
+            c, REQ_QUIET_FLUSH, Intent(c, DigestAlarmReceiver::class.java).setAction(ACTION_QUIET_NIGHT_FLUSH),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        if (pi == null) scheduleNext(c)
+        if (!DigestPrefs.quietNight(c)) {
+            am.cancel(pi)
+            return
+        }
+        val endMin = DigestPrefs.quietNightEndMin(c)
+        val now = System.currentTimeMillis()
+        val target = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, endMin / 60)
+            set(Calendar.MINUTE, endMin % 60)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= now + 5_000L) add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target, pi)
     }
 
     fun scheduleNext(c: Context) {
@@ -882,6 +930,10 @@ class DigestAlarmReceiver : BroadcastReceiver() {
                 DigestScheduler.sendDigestNotification(context, isTest = false)
                 DigestScheduler.scheduleNext(context)
             }
+            DigestScheduler.ACTION_QUIET_NIGHT_FLUSH -> {
+                DigestScheduler.flushQuietBatch(context)
+                DigestScheduler.scheduleQuietNightFlush(context)
+            }
             ACTION_DIGEST_MARK_ALL_SEEN -> {
                 DigestStore.get(context).markAllSeen(DigestStore.todayKey())
                 DigestScheduler.cancelNotification(context)
@@ -892,6 +944,7 @@ class DigestAlarmReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED -> {
                 DigestScheduler.scheduleNext(context)
+                DigestScheduler.scheduleQuietNightFlush(context)
             }
         }
     }

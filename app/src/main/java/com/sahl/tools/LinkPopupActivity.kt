@@ -272,6 +272,7 @@ class LinkPopupActivity : Activity() {
         domainTitle = SahlLinkUi.text(this, "", 16.5f, SahlLinkUi.TEXT, bold = true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            textDirection = View.TEXT_DIRECTION_LTR
         }
         domainTop.addView(domainTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         mapPill = SahlLinkUi.pillChip(this, getString(R.string.map_open_converter), SahlLinkUi.EMERALD).apply {
@@ -289,6 +290,7 @@ class LinkPopupActivity : Activity() {
         urlPreview = SahlLinkUi.text(this, "", 12f, SahlLinkUi.SUB).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
+            textDirection = View.TEXT_DIRECTION_LTR
             setPadding(0, dp(4), 0, 0)
             setOnClickListener {
                 pathExpanded = !pathExpanded
@@ -455,6 +457,12 @@ class LinkPopupActivity : Activity() {
             textAlignment = View.TEXT_ALIGNMENT_VIEW_END
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener {
+                if (vtResult.state == VtCheckState.DONE) {
+                    val target = redirectResult.finalUrl.takeIf { it.isNotBlank() && redirectResult.hopCount > 0 } ?: currentUrl()
+                    LinkActivity.openInBrowser(this@LinkPopupActivity, LinkSafety.vtReport(target))
+                }
+            }
         }
         vtRow.addView(chkVtVal, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         chkVtAction = SahlLinkUi.pillChip(this, getString(R.string.sl_val_vt_scan), SahlLinkUi.EMERALD).apply {
@@ -490,13 +498,15 @@ class LinkPopupActivity : Activity() {
                 this@LinkPopupActivity, SahlLinkUi.SURFACE, 12, SahlLinkUi.BORDER
             )
             setOnClickListener {
-                val host = deception.host.ifEmpty { deception.registrableDomain }
-                if (host.isNotEmpty()) {
+                val exactHost = LinkSafety.normHost(android.net.Uri.parse(currentUrl()).host.orEmpty())
+                    .ifEmpty { deception.host.ifEmpty { deception.registrableDomain } }
+                if (exactHost.isNotEmpty()) {
                     if (LinkSafety.isTrusted(this@LinkPopupActivity, currentUrl())) {
-                        LinkSafety.untrustDomain(this@LinkPopupActivity, host)
+                        LinkSafety.untrustDomain(this@LinkPopupActivity, exactHost)
                     } else {
-                        LinkSafety.trustDomain(this@LinkPopupActivity, host)
+                        LinkSafety.trustDomain(this@LinkPopupActivity, exactHost)
                     }
+                    recomputeVerdict()
                     renderAll()
                 }
             }
@@ -611,10 +621,10 @@ class LinkPopupActivity : Activity() {
         ))
         setContentView(overlay)
 
-        // Edge-to-edge WindowInsets: topBar clears status bar + cutout, bottomBar clears navigation gesture bar
+        // Edge-to-edge WindowInsets: ensure sheet clears status bar + cutout + nav bar in portrait & landscape
         val topBase = topBar.paddingTop
         val botBase = bottomBar.paddingBottom
-        root.setOnApplyWindowInsetsListener { _, insets ->
+        overlay.setOnApplyWindowInsetsListener { _, insets ->
             val (topInset, botInset, leftInset, rightInset) = if (Build.VERSION.SDK_INT >= 30) {
                 val ins = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 intArrayOf(ins.top, ins.bottom, ins.left, ins.right)
@@ -622,11 +632,18 @@ class LinkPopupActivity : Activity() {
                 @Suppress("DEPRECATION")
                 intArrayOf(insets.systemWindowInsetTop, insets.systemWindowInsetBottom, insets.systemWindowInsetLeft, insets.systemWindowInsetRight)
             }
+            val availH = (resources.displayMetrics.heightPixels - topInset - dp(12)).coerceAtLeast(dp(320))
+            val targetH = minOf((resources.displayMetrics.heightPixels * 0.84f).toInt(), availH)
+            val lp = root.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null && lp.height != targetH) {
+                lp.height = targetH
+                root.layoutParams = lp
+            }
             topBar.setPadding(dp(14) + leftInset, topBase, dp(14) + rightInset, topBar.paddingBottom)
             bottomBar.setPadding(dp(14) + leftInset, bottomBar.paddingTop, dp(14) + rightInset, botBase + botInset)
             insets
         }
-        root.requestApplyInsets()
+        overlay.requestApplyInsets()
     }
 
     private fun cardLp(bottomDp: Int) = LinearLayout.LayoutParams(
@@ -692,11 +709,10 @@ class LinkPopupActivity : Activity() {
         removedParamIndices.clear()
         rebuildParamAccordion(activeUrl)
 
-        // Instant offline layer (0 ms)
+        // Instant offline layer (0 ms, no blocking disk I/O on UI thread)
         deception = OfflineDeceptionDetector.analyze(activeUrl)
-        openPhishHit = OpenPhishStore.isListedOffline(this, activeUrl)
-        hashBlocklistHit = HashBlocklistStore.contains(this, deception.host) ||
-            HashBlocklistStore.contains(this, deception.registrableDomain)
+        openPhishHit = false
+        hashBlocklistHit = false
         redirectResult = RedirectResult(CheckState.PENDING, listOf(activeUrl))
         rdapResult = RdapResult(RdapStatus.PENDING)
         dohResult = DohThreatResult(state = CheckState.PENDING)
@@ -739,9 +755,13 @@ class LinkPopupActivity : Activity() {
             val dohDeferred = async {
                 DualDohClient.checkHost(deception.host.ifEmpty { deception.registrableDomain })
             }
-            val openPhishDeferred = async {
+            val openPhishDeferred = async(Dispatchers.IO) {
                 OpenPhishStore.ensureFreshAndCheck(this@LinkPopupActivity, inspectTarget) ||
                     OpenPhishStore.isListedOffline(this@LinkPopupActivity, startUrl)
+            }
+            val blocklistDeferred = async(Dispatchers.IO) {
+                HashBlocklistStore.contains(this@LinkPopupActivity, deception.host) ||
+                    HashBlocklistStore.contains(this@LinkPopupActivity, deception.registrableDomain)
             }
             val planDeferred = async {
                 LinkOptimizer.buildPlan(
@@ -754,9 +774,7 @@ class LinkPopupActivity : Activity() {
             rdapResult = rdapDeferred.await()
             dohResult = dohDeferred.await()
             openPhishHit = openPhishDeferred.await()
-            hashBlocklistHit = hashBlocklistHit ||
-                HashBlocklistStore.contains(this@LinkPopupActivity, deception.host) ||
-                HashBlocklistStore.contains(this@LinkPopupActivity, deception.registrableDomain)
+            hashBlocklistHit = blocklistDeferred.await()
             openPhishDone = true
             currentPlan = planDeferred.await()
 
@@ -770,8 +788,13 @@ class LinkPopupActivity : Activity() {
                 currentVerdict.level
             )
 
-            // Auto-scan VirusTotal if user configured a free key (non-blocking)
-            if (LinkSafety.key(this@LinkPopupActivity).isNotEmpty()) {
+            // Auto-scan VirusTotal if user configured a free key — NEVER auto-submit private/LAN URLs
+            // or URLs with sensitive tokens/credentials in query parameters (user can still tap Scan manually).
+            val vtCandidate = redirectResult.finalUrl.takeIf { it.isNotBlank() && redirectResult.hopCount > 0 } ?: currentUrl()
+            if (LinkSafety.key(this@LinkPopupActivity).isNotEmpty() &&
+                !deception.isPrivateOrLocalHost &&
+                !LinkOptimizer.hasSensitiveQueryParams(vtCandidate)
+            ) {
                 triggerVirusTotalScan()
             }
         }
@@ -784,7 +807,11 @@ class LinkPopupActivity : Activity() {
             renderAll()
             return
         }
-        val target = currentUrl()
+        val target = redirectResult.finalUrl.takeIf { it.isNotBlank() && redirectResult.hopCount > 0 } ?: currentUrl()
+        if (deception.isPrivateOrLocalHost) {
+            android.widget.Toast.makeText(this, R.string.sl_chip_local, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         vtJob?.cancel()
         vtResult = VirusTotalResult(VtCheckState.SCANNING)
         renderAll()
@@ -870,6 +897,8 @@ class LinkPopupActivity : Activity() {
                 setOnCheckedChangeListener { _, isChecked ->
                     if (isChecked) removedParamIndices.remove(index) else removedParamIndices.add(index)
                     urlPreview.text = currentUrl()
+                    recomputeVerdict()
+                    renderAll()
                 }
             }
             checkboxes += index to cb

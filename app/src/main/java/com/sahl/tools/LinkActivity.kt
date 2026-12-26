@@ -263,10 +263,14 @@ class LinkActivity : Activity() {
         fun openInBrowser(c: Context, url: String, ask: Boolean = false, done: () -> Unit = {}) {
             val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             val pm = c.packageManager
+            val browserPkgs = pm.queryIntentActivities(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE),
+                PackageManager.MATCH_ALL
+            ).map { it.activityInfo.packageName }.toSet()
             val apps = pm.queryIntentActivities(view, PackageManager.MATCH_ALL)
                 .filter { it.activityInfo.packageName != c.packageName }
                 .distinctBy { it.activityInfo.packageName }
-                .sortedWith(compareBy({ !isBrowser(c, it.activityInfo.packageName) }, { it.loadLabel(pm).toString() }))
+                .sortedWith(compareBy({ it.activityInfo.packageName !in browserPkgs }, { it.loadLabel(pm).toString() }))
             fun go(p: android.content.pm.ResolveInfo) = try {
                 c.startActivity(
                     Intent(view).setComponent(ComponentName(p.activityInfo.packageName, p.activityInfo.name))

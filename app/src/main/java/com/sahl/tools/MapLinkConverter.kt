@@ -86,15 +86,15 @@ object MapLinkConverter {
             host == "maps.app.goo.gl" ||
             (host == "goo.gl" && path.startsWith("/maps")) ||
             host == "maps.google.com" ||
-            host.startsWith("maps.google.") ||
-            ((host == "google.com" || host.startsWith("google.")) && path.startsWith("/maps")) ||
+            host.matches(Regex("^maps\\.google\\.[a-z]{2,3}(\\.[a-z]{2})?$")) ||
+            ((host == "google.com" || host.matches(Regex("^google\\.[a-z]{2,3}(\\.[a-z]{2})?$"))) && path.startsWith("/maps")) ||
             host == "waze.com" || host == "ul.waze.com" ||
             host == "maps.apple.com" ||
             host == "openstreetmap.org" || host == "osm.org" ||
             host == "omaps.app" || host == "ge0.me" ||
             host == "osmand.net" ||
             host == "share.here.com" || host == "wego.here.com" ||
-            (host.startsWith("yandex.") && path.startsWith("/maps"))
+            (host.matches(Regex("^yandex\\.[a-z]{2,3}(\\.[a-z]{2})?$")) && path.startsWith("/maps"))
     }
 
     /** Extracts the first HTTP(S) or geo: URL from shared text. */

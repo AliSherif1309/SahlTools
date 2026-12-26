@@ -300,6 +300,11 @@ class BtCallGuardService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED -> {
+                    // On API 31+, OnCommunicationDeviceChangedListener is the authoritative callback;
+                    // firing both on the same SCO drop burns both bounded retries on a single drop.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commListenerRegistered) {
+                        return
+                    }
                     val state = intent.getIntExtra(
                         AudioManager.EXTRA_SCO_AUDIO_STATE,
                         AudioManager.SCO_AUDIO_STATE_ERROR,
@@ -393,7 +398,11 @@ class BtCallGuardService : Service() {
             return START_NOT_STICKY
         }
 
-        val isAuto = intent?.action == ACTION_AUTO_START
+        val isAuto = when (intent?.action) {
+            ACTION_AUTO_START -> true
+            ACTION_MANUAL_START -> false
+            else -> !BtCallGuardPrefs.isManualMode(this)
+        }
         val extraName = intent?.getStringExtra(EXTRA_HEADSET_NAME)?.trim()?.takeIf { it.isNotEmpty() }
         if (extraName != null) {
             BtCallGuardState.activeHeadsetName = extraName
@@ -409,8 +418,10 @@ class BtCallGuardService : Service() {
         val wasRunning = BtCallGuardState.isServiceRunning
         BtCallGuardState.isServiceRunning = true
         BtCallGuardState.isAutoArmedRunning = isAuto
-        if (!isAuto) {
+        if (intent?.action == ACTION_MANUAL_START) {
             BtCallGuardPrefs.setManualMode(this, true)
+        } else if (intent?.action == ACTION_AUTO_START) {
+            BtCallGuardPrefs.setManualMode(this, false)
         }
 
         registerPassiveListeners()
@@ -534,11 +545,14 @@ class BtCallGuardService : Service() {
             }
             return
         }
+        // Respect explicit manual Speakerphone selection (TYPE_BUILTIN_SPEAKER) while HFP is healthy;
+        // silent VoIP/WhatsApp SCO drops typically fall back to null or earpiece rather than speakerphone.
+        val manualSpeaker = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         val droppedTo = device?.productName?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "non-BT"
-        handlePotentialDrop(source = "comm device -> $droppedTo")
+        handlePotentialDrop(source = "comm device -> $droppedTo", userManuallySwitchedAway = manualSpeaker)
     }
 
-    private fun handlePotentialDrop(source: String) {
+    private fun handlePotentialDrop(source: String, userManuallySwitchedAway: Boolean = false) {
         val mode = audioManager.mode
         val currentIsBt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             BtAudioHelper.isBluetoothCommDevice(audioManager.communicationDevice)
@@ -556,7 +570,8 @@ class BtCallGuardService : Service() {
             audioMode = mode,
             isCurrentDeviceBluetooth = currentIsBt,
             hasAvailableBtHeadset = availableBt,
-            isHfpConnected = hfpConnected || availableBt,
+            isHfpConnected = hfpConnected,
+            userManuallySwitchedAway = userManuallySwitchedAway,
             nowMs = System.currentTimeMillis(),
         )
 

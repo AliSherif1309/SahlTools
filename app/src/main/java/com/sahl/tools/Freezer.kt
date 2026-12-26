@@ -53,18 +53,27 @@ import rikka.shizuku.SystemServiceHelper
 object Shell {
     fun ready() = WifiPasswords.state() == 2
 
-    fun run(cmd: String): Pair<Int, String> = try {
+    fun run(cmd: String, timeoutSec: Long = 10L): Pair<Int, String> = try {
         val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
         m.isAccessible = true
         val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+        val out = StringBuilder()
         val err = StringBuilder()
+        val outThread = Thread {
+            try { out.append(p.inputStream.bufferedReader().readText()) } catch (_: Throwable) {}
+        }.apply { start() }
         val errThread = Thread {
             try { err.append(p.errorStream.bufferedReader().readText()) } catch (_: Throwable) {}
         }.apply { start() }
-        val out = p.inputStream.bufferedReader().readText()
-        errThread.join(5000)
-        val code = p.waitFor()
-        code to (out + err.toString()).trim()
+        val finished = p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) {
+            try { p.destroyForcibly() } catch (_: Throwable) {}
+            -1 to "Command timed out"
+        } else {
+            outThread.join(2000)
+            errThread.join(2000)
+            p.exitValue() to (out.toString() + err.toString()).trim()
+        }
     } catch (e: Throwable) { -1 to (e.cause ?: e).toString() }
 }
 
@@ -99,6 +108,19 @@ object Freezer {
 
     @Volatile
     private var hiddenApiExempted = false
+
+    private val safePkgRegex = Regex("^[a-zA-Z0-9._]+$")
+
+    fun isSafePackageName(pkg: String): Boolean = pkg.isNotEmpty() && pkg.length <= 256 && safePkgRegex.matches(pkg)
+
+    internal fun shortcutToken(c: Context): String {
+        val p = Tools.prefs(c)
+        p.getString("fr_shortcut_token", null)?.takeIf { it.length >= 16 }?.let { return it }
+        val bytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val tok = bytes.joinToString("") { "%02x".format(it) }
+        p.edit().putString("fr_shortcut_token", tok).apply()
+        return tok
+    }
 
     /** Apps that must never be frozen or removed, or the phone could stop working. */
     val protectedPkgs = setOf("android", "com.android.systemui", "com.android.phone", "com.android.settings", "com.sahl.tools",
@@ -152,19 +174,21 @@ object Freezer {
     /** Long-press shortcuts on the Sahl Tools icon: Freeze all / Unfreeze all. */
     fun updateShortcuts(c: Context) = try {
         val sm = c.getSystemService(ShortcutManager::class.java)
+        val tok = shortcutToken(c)
         sm.dynamicShortcuts = listOf("freeze" to R.string.fr_freeze_all, "unfreeze" to R.string.fr_unfreeze_all).map { (a, t) ->
             ShortcutInfo.Builder(c, "all_$a").setShortLabel(c.getString(t))
                 .setIcon(Icon.createWithResource(c, if (a == "freeze") R.drawable.ic_freeze else R.drawable.ic_light))
-                .setIntent(Intent(c, FreezeLaunchActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("all", a)).build()
+                .setIntent(Intent(c, FreezeLaunchActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("all", a).putExtra("tok", tok)).build()
         }
     } catch (_: Exception) { }
 
     /** Puts a "Freeze all" or "Unfreeze all" button on the home screen. */
     fun pinAll(c: Context, action: String) = try {
+        val tok = shortcutToken(c)
         c.getSystemService(ShortcutManager::class.java).requestPinShortcut(
             ShortcutInfo.Builder(c, "pin_all_$action").setShortLabel(c.getString(if (action == "freeze") R.string.fr_freeze_all else R.string.fr_unfreeze_all))
                 .setIcon(Icon.createWithResource(c, if (action == "freeze") R.drawable.ic_freeze else R.drawable.ic_light))
-                .setIntent(Intent(c, FreezeLaunchActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("all", action)).build(), null)
+                .setIntent(Intent(c, FreezeLaunchActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("all", action).putExtra("tok", tok)).build(), null)
     } catch (_: Exception) { false }
 
     /** Set by SahlApp so freezing can read settings from anywhere. */
@@ -429,60 +453,92 @@ object Freezer {
         else Handler(Looper.getMainLooper()).post(run)
     }
 
-    /** Unfreezes (if needed) and opens an app; falls back to App Info when Shizuku is offline and app is disabled/suspended. */
-    fun launch(c: Context, pkg: String) {
+    /** Unfreezes (if needed) and opens an app; invokes [onComplete] on main thread when done. */
+    fun launch(c: Context, pkg: String, onComplete: (() -> Unit)? = null) {
+        if (!isSafePackageName(pkg)) { onComplete?.invoke(); return }
         if (!isDisabledOrSuspended(c, pkg)) {
             launchDirectOnMain(c, pkg)
+            onComplete?.invoke()
             return
         }
         if (!Shell.ready()) {
             openOfflineFallback(c, pkg)
+            onComplete?.invoke()
             return
         }
         Thread {
             unfreeze(pkg)
-            launchDirectOnMain(c, pkg)
+            Handler(Looper.getMainLooper()).post {
+                launchDirectOnMain(c, pkg)
+                onComplete?.invoke()
+            }
         }.start()
     }
 
     /** Home-screen shortcut that unfreezes and opens the app in one tap. */
     fun pin(c: Context, pkg: String) {
-        val pm = c.packageManager
-        val ai = pm.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS)
-        val d = pm.getApplicationIcon(ai)
-        val bmp = Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888)
-        d.setBounds(0, 0, 144, 144); d.draw(Canvas(bmp))
-        val sm = c.getSystemService(ShortcutManager::class.java)
-        sm.requestPinShortcut(ShortcutInfo.Builder(c, "freeze_$pkg").setShortLabel(pm.getApplicationLabel(ai).toString().take(20))
-            .setIcon(Icon.createWithBitmap(bmp))
-            .setIntent(Intent(c, FreezeLaunchActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("pkg", pkg)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).build(), null)
+        try {
+            val pm = c.packageManager
+            val ai = pm.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS)
+            val raw = pm.getApplicationIcon(ai)
+            val d = raw.constantState?.newDrawable()?.mutate() ?: raw
+            val bmp = Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888)
+            d.setBounds(0, 0, 144, 144); d.draw(Canvas(bmp))
+            val sm = c.getSystemService(ShortcutManager::class.java) ?: return
+            sm.requestPinShortcut(ShortcutInfo.Builder(c, "freeze_$pkg")
+                .setShortLabel(pm.getApplicationLabel(ai).toString().ifBlank { pkg }.take(20))
+                .setIcon(Icon.createWithBitmap(bmp))
+                .setIntent(Intent(c, FreezeLaunchActivity::class.java)
+                    .setAction(Intent.ACTION_VIEW)
+                    .putExtra("pkg", pkg)
+                    .putExtra("tok", shortcutToken(c))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).build(), null)
+        } catch (_: Throwable) {
+            Toast.makeText(c, R.string.fr_no_launch, Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
-/** Opened by home-screen shortcuts: unfreeze + open (with offline fallback). */
+/** Opened by home-screen shortcuts: stays alive until unfreeze completes so Android 14/15 BAL & FGS succeed. */
 class FreezeLaunchActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         val pkg = intent.getStringExtra("pkg")
         val all = intent.getStringExtra("all")
+        val tok = intent.getStringExtra("tok")
         val c = applicationContext
+        val validToken = tok != null && tok == Freezer.shortcutToken(c)
         when {
-            pkg != null -> Freezer.launch(c, pkg)
-            all != null -> {
+            pkg != null -> {
+                if (!Freezer.isSafePackageName(pkg) || (!validToken && pkg !in Freezer.list(c))) {
+                    finish()
+                    return
+                }
+                // Keep this Activity alive while unfreeze runs so startActivity & startForegroundService succeed on API 34/35
+                Freezer.launch(this, pkg) {
+                    if (!isFinishing && !isDestroyed) finish()
+                }
+            }
+            all == "freeze" || all == "unfreeze" -> {
+                if (!validToken) {
+                    finish()
+                    return
+                }
                 if (!Shell.ready()) {
                     Toast.makeText(this, R.string.fr_need_shizuku_short, Toast.LENGTH_LONG).show()
+                    finish()
                 } else {
                     Thread {
                         val n = if (all == "freeze") Freezer.freezeAll(c) else Freezer.unfreezeAll(c)
                         Handler(Looper.getMainLooper()).post {
                             Toast.makeText(c, c.getString(if (all == "freeze") R.string.fr_done_freeze else R.string.fr_done_unfreeze, n), Toast.LENGTH_SHORT).show()
+                            if (!isFinishing && !isDestroyed) finish()
                         }
                     }.start()
                 }
             }
+            else -> finish()
         }
-        finish()
     }
 }
 
@@ -537,19 +593,35 @@ class AutoFreezeService : Service() {
 
     override fun onBind(i: Intent?): android.os.IBinder? = null
 
+    private var receiverRegistered = false
+
     override fun onCreate() {
         super.onCreate()
         val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_POWER_DISCONNECTED) }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_EXPORTED) else registerReceiver(receiver, f)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_EXPORTED) else registerReceiver(receiver, f)
+            receiverRegistered = true
+        } catch (_: Throwable) {}
     }
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         Tools.foreground(this, Tools.SCREEN, 15, title = getString(R.string.fr_auto_running), icon = R.drawable.ic_sahl_notif_freeze)
-        if (i?.action == "stop") { h.removeCallbacks(job); job.run() }
+        if (i?.action == "stop") {
+            h.removeCallbacks(job)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() { h.removeCallbacksAndMessages(null); unregisterReceiver(receiver); super.onDestroy() }
+    override fun onDestroy() {
+        h.removeCallbacksAndMessages(null)
+        if (receiverRegistered) {
+            receiverRegistered = false
+            try { unregisterReceiver(receiver) } catch (_: Throwable) {}
+        }
+        super.onDestroy()
+    }
 }
 
 // ───────────────────────── Shared Shizuku gate ─────────────────────────
@@ -1074,7 +1146,10 @@ class FreezerActivity : Activity() {
         addView(row2)
     }
 
-    private fun work(f: () -> Unit) = Thread { f(); runOnUiThread { draw() } }.start()
+    private fun work(f: () -> Unit) = Thread {
+        f()
+        runOnUiThread { if (!isFinishing && !isDestroyed) draw() }
+    }.start()
 }
 
 /** Pick apps to add to the freeze list. */
@@ -1106,7 +1181,11 @@ class AppPickerActivity : Activity() {
             val a = packageManager.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
                 .filter { it.packageName !in Freezer.protectedPkgs }
                 .sortedBy { packageManager.getApplicationLabel(it).toString().lowercase() }
-            runOnUiThread { apps = a; show("") }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                apps = a
+                show(search.text?.toString().orEmpty())
+            }
         }.start()
     }
 

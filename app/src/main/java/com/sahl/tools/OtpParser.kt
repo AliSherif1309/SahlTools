@@ -56,7 +56,7 @@ object OtpParser {
         Regex("\\b\\d{4}\\s*(?:©|copyright)", RegexOption.IGNORE_CASE)
     )
 
-    private val candidateRegex = Regex("(?<!\\d)(?<!\\d-)(\\d{3,4}-\\d{3,4}|\\d{4,8})(?!\\d)(?!-\\d)")
+    private val candidateRegex = Regex("(?<!\\d)(?<!\\d[- ])(\\d{3}[- ]\\d{3}|\\d{4}-\\d{4}|\\d{4,8})(?!\\d)(?![- ]\\d)")
 
     /**
      * Strips invisible zero-width/bidi formatting characters and converts
@@ -161,7 +161,7 @@ object OtpParser {
         val candidates = ArrayList<Candidate>()
         var idx = 0
         for (m in candidateRegex.findAll(scrubbed)) {
-            val digits = m.value.replace("-", "")
+            val digits = m.value.replace("-", "").replace(" ", "")
             if (digits.length in 4..8) {
                 candidates.add(Candidate(digits, m.range.first, m.range.last, idx++))
             }

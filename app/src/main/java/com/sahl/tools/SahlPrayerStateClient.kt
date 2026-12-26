@@ -128,9 +128,14 @@ object SahlPrayerStateClient {
 
     fun loadAsync(context: Context, onResult: (PrayerState) -> Unit) {
         val appContext = context.applicationContext
+        val actRef = (context as? android.app.Activity)?.let { java.lang.ref.WeakReference(it) }
         executor.execute {
             val state = queryBlocking(appContext)
-            mainHandler.post { onResult(state) }
+            mainHandler.post {
+                val act = actRef?.get()
+                if (actRef != null && (act == null || act.isFinishing || act.isDestroyed)) return@post
+                onResult(state)
+            }
         }
     }
 }

@@ -386,12 +386,13 @@ class FloatingNotesService : Service() {
         val f = IntentFilter(NOTES_CHANGED)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver, f)
+        isRunning = true
         Tools.prefs(this).edit().putBoolean("fn_on", true).apply()
         try { TileService.requestListeningState(this, ComponentName(this, NotesTile::class.java)) } catch (_: Throwable) {}
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Tools.foreground(this, "notes", 14, title = getString(R.string.fn_running), icon = R.drawable.ic_sahl_notif_note)
+        Tools.foreground(this, "notes", 16, title = getString(R.string.fn_running), icon = R.drawable.ic_sahl_notif_note)
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -663,7 +664,7 @@ class FloatingNotesService : Service() {
         val params = WindowManager.LayoutParams(
             pw, ph,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -1071,7 +1072,8 @@ class FloatingNotesService : Service() {
                     setTextColor(NoteColors.DARK_TEXT)
                     setOnCheckedChangeListener { _, isC ->
                         items[idx] = isC to items[idx].second
-                        store.update(note.copy(body = formatChecklist(items)))
+                        val latest = store.get(note.id) ?: note
+                        store.update(latest.copy(body = formatChecklist(items)))
                     }
                 }
                 box.addView(cb)
@@ -1084,15 +1086,19 @@ class FloatingNotesService : Service() {
         }
 
         val m = screenMetrics()
+        val stickyW = dp(200)
+        val maxX = (m[0] - stickyW).coerceAtLeast(0)
+        val minY = m[2]
+        val maxY = (m[1] - m[3] - dp(120)).coerceAtLeast(minY)
         val params = WindowManager.LayoutParams(
-            dp(200), -2,
+            stickyW, -2,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = Tools.prefs(this@FloatingNotesService).getInt("fn_sx", dp(16))
-            y = Tools.prefs(this@FloatingNotesService).getInt("fn_sy", m[2] + dp(80))
+            x = Tools.prefs(this@FloatingNotesService).getInt("fn_sx", dp(16)).coerceIn(0, maxX)
+            y = Tools.prefs(this@FloatingNotesService).getInt("fn_sy", minY + dp(80)).coerceIn(minY, maxY)
         }
 
         var downX = 0f; var downY = 0f; var px = 0; var py = 0; var moved = false
@@ -1103,15 +1109,16 @@ class FloatingNotesService : Service() {
                     val dx = e.rawX - downX; val dy = e.rawY - downY
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
                     if (moved) {
-                        params.x = px + dx.toInt(); params.y = py + dy.toInt()
+                        params.x = (px + dx.toInt()).coerceIn(0, maxX)
+                        params.y = (py + dy.toInt()).coerceIn(minY, maxY)
                         try { wm.updateViewLayout(box, params) } catch (_: Throwable) {}
                     }
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!moved && e.action == MotionEvent.ACTION_UP) {
                         activeNoteId = note.id
                         showPanel()
-                    } else {
+                    } else if (moved) {
                         Tools.prefs(this@FloatingNotesService).edit().putInt("fn_sx", params.x).putInt("fn_sy", params.y).apply()
                     }
                 }
@@ -1144,13 +1151,16 @@ class FloatingNotesService : Service() {
         stickyView?.let { try { wm.removeView(it) } catch (_: Throwable) {} }
         stickyView = null
         try { unregisterReceiver(receiver) } catch (_: Throwable) {}
+        isRunning = false
         Tools.prefs(this).edit().putBoolean("fn_on", false).apply()
         try { TileService.requestListeningState(this, ComponentName(this, NotesTile::class.java)) } catch (_: Throwable) {}
         super.onDestroy()
     }
 
     companion object {
-        fun isOn(c: Context) = Tools.prefs(c).getBoolean("fn_on", false)
+        @Volatile var isRunning: Boolean = false
+
+        fun isOn(@Suppress("UNUSED_PARAMETER") c: Context) = isRunning
 
         fun start(c: Context, action: String? = null, noteId: Long = 0L) {
             val i = Intent(c, FloatingNotesService::class.java)

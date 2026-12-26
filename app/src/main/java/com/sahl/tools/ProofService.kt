@@ -86,6 +86,7 @@ class ProofPopupActivity : Activity() {
     private var text = ""
     private var readOnly = true
     private lateinit var holder: LinearLayout
+    private var runGen = 0L
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -102,20 +103,29 @@ class ProofPopupActivity : Activity() {
             finish()
         })
         col.addView(actions)
-        val sv = ScrollView(this).apply { clipToPadding = false; addView(col) }
+        val maxH = (resources.displayMetrics.heightPixels * 0.78f).toInt().coerceAtLeast(dp(260))
+        val sv = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST))
+            }
+        }.apply { clipToPadding = false; addView(col) }
         setContentView(sv)
-        sv.applySafeInsets()
+        sv.applySafeInsets(includeIme = true)
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         window.setGravity(Gravity.BOTTOM)
         run()
     }
 
     private fun run() {
+        val gen = ++runGen
         holder.removeAllViews(); holder.addView(label(getString(R.string.working), 14f, R.color.sub))
         val t = text
         Thread {
-            val issues = Proof.checkBest(this, t)
-            runOnUiThread { proofReport(holder, t, issues) { fixed -> text = fixed; run() } }
+            val issues = Proof.checkBest(applicationContext, t)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || runGen != gen) return@runOnUiThread
+                proofReport(holder, t, issues) { fixed -> text = fixed; run() }
+            }
         }.start()
     }
 }
@@ -142,7 +152,11 @@ class ProofActivity : Activity() {
                 if (Shell.ready()) addView(sahlButton("⚡  " + getString(R.string.pr_enable_shizuku)) {
                     Thread {
                         val r = Shell.run("settings put secure spell_checker_enabled 1; settings put secure selected_spell_checker $packageName/.SahlSpellChecker; settings put secure selected_spell_checker_subtype 0")
-                        runOnUiThread { Toast.makeText(this@ProofActivity, if (r.first == 0) R.string.pr_enabled else R.string.db_failed, Toast.LENGTH_SHORT).show(); draw() }
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            Toast.makeText(this@ProofActivity, if (r.first == 0) R.string.pr_enabled else R.string.db_failed, Toast.LENGTH_SHORT).show()
+                            draw()
+                        }
                     }.start()
                 })
                 addView(sahlButton(getString(R.string.pr_enable_manual)) { openSpellSettings() })
@@ -167,10 +181,18 @@ class ProofActivity : Activity() {
         }
         col.addView(input, LinearLayout.LayoutParams(-1, -2))
         val result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var checkGen = 0L
         fun check() {
+            val gen = ++checkGen
             val t = input.text.toString()
             Tools.prefs(this).edit().putString("proof_last", t).apply()
-            Thread { val iss = Proof.checkBest(this, t); runOnUiThread { proofReport(result, t, iss) { fixed -> input.setText(fixed); check() } } }.start()
+            Thread {
+                val iss = Proof.checkBest(applicationContext, t)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || checkGen != gen) return@runOnUiThread
+                    proofReport(result, t, iss) { fixed -> input.setText(fixed); check() }
+                }
+            }.start()
         }
         col.addView(row(sahlButton("✍  " + getString(R.string.check)) { check() }, sahlButton(getString(R.string.copy)) { copy(input.text.toString()) }))
         col.addView(result)

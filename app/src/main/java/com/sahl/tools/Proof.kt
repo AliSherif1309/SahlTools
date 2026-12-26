@@ -59,17 +59,41 @@ object Proof {
         }
     }
 
-    fun personal(c: Context): MutableSet<String> = Tools.prefs(c).getStringSet("proof_words", emptySet())!!.toMutableSet()
-    fun learn(c: Context, w: String) { val s = personal(c); s.add(w.lowercase()); Tools.prefs(c).edit().putStringSet("proof_words", s).apply() }
-    fun forget(c: Context, w: String) { val s = personal(c); s.remove(w); Tools.prefs(c).edit().putStringSet("proof_words", s).apply() }
+    @Volatile private var personalCache: Set<String>? = null
+    private val linkPrefixRx = Regex("(https?://|www\\.|@)\\S*$")
+    private val urlCapPrefixRx = Regex("(https?://|www\\.)$")
+    private val sentCapRx = Regex("(^|[.!?]\\s+|\\n)([a-z])")
+    private val doubleSpaceRx = Regex("(?<=\\S)  +(?=\\S)")
+
+    fun personal(c: Context): MutableSet<String> {
+        val cached = personalCache ?: (Tools.prefs(c).getStringSet("proof_words", emptySet())?.toSet() ?: emptySet()).also {
+            personalCache = it
+        }
+        return cached.toMutableSet()
+    }
+
+    fun learn(c: Context, w: String) {
+        val s = personal(c)
+        s.add(w.lowercase(java.util.Locale.US))
+        personalCache = s.toSet()
+        Tools.prefs(c).edit().putStringSet("proof_words", s).apply()
+    }
+
+    fun forget(c: Context, w: String) {
+        val s = personal(c)
+        s.remove(w)
+        personalCache = s.toSet()
+        Tools.prefs(c).edit().putStringSet("proof_words", s).apply()
+    }
 
     private fun latin(w: String) = w.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' || it == '’' }
 
     fun known(c: Context, word: String): Boolean {
         val d = ensure(c)
         if (d.isEmpty()) return true                         // no word list → never flag
-        val w = word.lowercase().replace('’', '\'')
-        if (w in d || w in personal(c)) return true
+        val w = word.lowercase(java.util.Locale.US).replace('’', '\'')
+        val pSet = personalCache ?: personal(c)
+        if (w in d || w in pSet) return true
         if ('\'' in w) {                                      // contractions and possessives
             val base = w.substringBefore('\'')
             val tail = w.substringAfter('\'')
@@ -83,11 +107,13 @@ object Proof {
     /** Ranked spelling suggestions (most common words first). */
     fun suggest(c: Context, word: String, limit: Int = 4): List<String> {
         val d = ensure(c)
-        val w = word.lowercase()
+        val w = word.lowercase(java.util.Locale.US)
         typos[w]?.let { return listOf(match(word, it)) }
         val e1 = edits(w)
         var found = e1.filter { it in d }
-        if (found.isEmpty() && w.length in 3..12) found = e1.asSequence().flatMap { edits(it).asSequence() }.filter { it in d }.distinct().take(200).toList()
+        if (found.isEmpty() && w.length in 3..9) {
+            found = e1.asSequence().flatMap { edits(it).asSequence() }.filter { it in d }.distinct().take(24).toList()
+        }
         return found.distinct().sortedBy { d[it] ?: Int.MAX_VALUE }.take(limit).map { match(word, it) }
     }
 
@@ -120,13 +146,15 @@ object Proof {
         for (m in words) {
             val w = m.value.trimEnd('\'', '’')
             if (w.length < 2 || !latin(w)) continue
-            val prev = text.substring(0, m.range.first)
-            if (Regex("(https?://|www\\.|@)\\S*$").containsMatchIn(prev)) continue          // inside a link or email
+            val prevStart = (m.range.first - 80).coerceAtLeast(0)
+            val prev = text.substring(prevStart, m.range.first)
+            if (linkPrefixRx.containsMatchIn(prev)) continue                                 // inside a link or email
             if (w.length > 1 && w.all { it.isUpperCase() }) continue                          // acronyms: NASA, QNB
-            val sentenceStart = prev.trimEnd().let { it.isEmpty() || it.last() in ".!?\n" }
-            if (w[0].isUpperCase() && !sentenceStart && !known(c, w)) continue              // likely a name
-            val typo = typos[w.lowercase()]
+            val lw = w.lowercase(java.util.Locale.US)
+            val typo = typos[lw]
             if (typo != null) { issues.add(Issue(m.range.first, w.length, SPELL, c.getString(R.string.pr_m_typo), listOf(match(w, typo)))); continue }
+            val sentenceStart = prev.trimEnd().let { (prevStart == 0 && it.isEmpty()) || (it.isNotEmpty() && it.last() in ".!?\n") }
+            if (w[0].isUpperCase() && !sentenceStart && !known(c, w)) continue              // likely a name
             if (!known(c, w)) issues.add(Issue(m.range.first, w.length, SPELL, c.getString(R.string.pr_m_spell), suggest(c, w)))
         }
         // Grammar rules
@@ -177,15 +205,16 @@ object Proof {
             }
         }
         // Capital letter at the start of a sentence
-        Regex("(^|[.!?]\\s+|\\n)([a-z])").findAll(text).forEach { m ->
+        sentCapRx.findAll(text).forEach { m ->
             val g = m.groups[2]!!
             val wEnd = wordRx.find(text, g.range.first)?.range?.last ?: g.range.first
             val word = text.substring(g.range.first, wEnd + 1)
-            if (latin(word) && !Regex("(https?://|www\\.)$").containsMatchIn(text.substring(0, g.range.first)))
+            val beforeStart = (g.range.first - 16).coerceAtLeast(0)
+            if (latin(word) && !urlCapPrefixRx.containsMatchIn(text.substring(beforeStart, g.range.first)))
                 issues.add(Issue(g.range.first, word.length, GRAMMAR, c.getString(R.string.pr_m_cap), listOf(word.replaceFirstChar { it.uppercase() })))
         }
         // Double spaces
-        Regex("(?<=\\S)  +(?=\\S)").findAll(text).forEach { issues.add(Issue(it.range.first, it.value.length, GRAMMAR, c.getString(R.string.pr_m_space), listOf(" "))) }
+        doubleSpaceRx.findAll(text).forEach { issues.add(Issue(it.range.first, it.value.length, GRAMMAR, c.getString(R.string.pr_m_space), listOf(" "))) }
         checkArabic(c, text, issues)
         return issues.sortedBy { it.start }.distinctBy { it.start }
     }
@@ -226,36 +255,59 @@ object Proof {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, List<Issue>>?) = size > 60
     }
 
+    /** Converts a Unicode code-point offset/length (LanguageTool format) to safe UTF-16 indices. */
+    internal fun codePointRangeToUtf16(text: String, cpOffset: Int, cpLength: Int): Pair<Int, Int>? {
+        val totalCp = text.codePointCount(0, text.length)
+        if (cpOffset < 0 || cpLength <= 0 || cpOffset + cpLength > totalCp) return null
+        val start = text.offsetByCodePoints(0, cpOffset)
+        val end = text.offsetByCodePoints(start, cpLength)
+        return start to (end - start)
+    }
+
     /** Deep check with LanguageTool (only when the user turned it on). Falls back to offline on any problem. */
     fun checkBest(c: Context, text: String): List<Issue> {
-        if (!online(c) || text.isBlank() || text.none { it in 'a'..'z' || it in 'A'..'Z' }) return check(c, text)
+        if (!online(c) || text.isBlank() || text.length > 4000 || text.none { it in 'a'..'z' || it in 'A'..'Z' }) return check(c, text)
         synchronized(cache) { cache[text]?.let { return it } }
+        var con: HttpURLConnection? = null
         return try {
-            val con = (URL("https://api.languagetool.org/v2/check").openConnection() as HttpURLConnection).apply {
+            con = (URL("https://api.languagetool.org/v2/check").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 3000; readTimeout = 4000
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             }
             con.outputStream.use { it.write(("language=en-US&text=" + URLEncoder.encode(text, "UTF-8")).toByteArray()) }
-            val j = JSONObject(con.inputStream.bufferedReader().readText())
+            val j = JSONObject(con.inputStream.bufferedReader().use { it.readText() })
             val ms = j.getJSONArray("matches")
-            val out = (0 until ms.length()).map { k ->
+            val pSet = personalCache ?: personal(c)
+            val out = (0 until ms.length()).mapNotNull { k ->
                 val m = ms.getJSONObject(k)
                 val reps = m.getJSONArray("replacements")
-                val word = text.substring(m.getInt("offset"), m.getInt("offset") + m.getInt("length"))
+                val (start, len) = codePointRangeToUtf16(text, m.getInt("offset"), m.getInt("length")) ?: return@mapNotNull null
+                val word = text.substring(start, start + len)
                 val spell = m.getJSONObject("rule").optString("issueType") == "misspelling"
-                Issue(m.getInt("offset"), m.getInt("length"), if (spell) SPELL else GRAMMAR, m.optString("message"),
+                if (spell && word.lowercase(java.util.Locale.US) in pSet) return@mapNotNull null
+                Issue(start, len, if (spell) SPELL else GRAMMAR, m.optString("message"),
                     (0 until minOf(4, reps.length())).map { reps.getJSONObject(it).getString("value") })
-                    .takeUnless { spell && word.lowercase() in personal(c) }
-            }.filterNotNull()
+            }
             synchronized(cache) { cache[text] = out }
             out
-        } catch (_: Exception) { check(c, text) }
+        } catch (_: Exception) {
+            check(c, text)
+        } finally {
+            try { con?.disconnect() } catch (_: Throwable) {}
+        }
     }
 
-    /** Applies the first fix of every issue (from the end so positions stay right). */
+    /** Applies the first fix of every non-overlapping issue (from the end so positions stay right). */
     fun fixAll(text: String, issues: List<Issue>): String {
         val sb = StringBuilder(text)
-        for (i in issues.sortedByDescending { it.start }) if (i.fixes.isNotEmpty() && i.start + i.len <= sb.length) sb.replace(i.start, i.start + i.len, i.fixes[0])
+        var lastStart = Int.MAX_VALUE
+        for (i in issues.sortedByDescending { it.start }) {
+            if (i.fixes.isEmpty()) continue
+            val end = i.start + i.len
+            if (i.start < 0 || end > sb.length || end > lastStart) continue
+            sb.replace(i.start, end, i.fixes[0])
+            lastStart = i.start
+        }
         return sb.toString()
     }
 }

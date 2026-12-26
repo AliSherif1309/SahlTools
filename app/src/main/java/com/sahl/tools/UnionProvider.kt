@@ -19,9 +19,22 @@ import android.telecom.TelecomManager
 class UnionProvider : ContentProvider() {
     override fun onCreate() = true
 
+    private val reasonResMap = mapOf(
+        "cg_r_ok" to R.string.cg_r_ok,
+        "cg_r_hidden" to R.string.cg_r_hidden,
+        "cg_r_allowlist" to R.string.cg_r_allowlist,
+        "cg_r_contact" to R.string.cg_r_contact,
+        "cg_r_blocklist" to R.string.cg_r_blocklist,
+        "cg_r_repeat" to R.string.cg_r_repeat,
+        "cg_r_spoofed" to R.string.cg_r_spoofed,
+        "cg_r_foreign" to R.string.cg_r_foreign,
+        "cg_r_quiet" to R.string.cg_r_quiet,
+        "cg_r_unknown" to R.string.cg_r_unknown,
+    )
+
     private fun label(reasonKey: String): String {
         val c = context ?: return reasonKey
-        val id = c.resources.getIdentifier(reasonKey, "string", c.packageName)
+        val id = reasonResMap[reasonKey] ?: 0
         return if (id != 0) c.getString(id) else reasonKey
     }
 
@@ -67,13 +80,35 @@ class UnionProvider : ContentProvider() {
         val number = values?.getAsString("number")?.trim()
         if (seg.firstOrNull() != "guard" || number.isNullOrEmpty()) return null
         val listName = when (seg.getOrNull(1)) { "block" -> "block"; "allow" -> "allow"; else -> return null }
+        if (!CallGuard.isValidPattern(number)) return null
+        val cleaned = if (number.contains('*')) {
+            number.filter { it.isDigit() || it == '+' || it == '*' }
+        } else {
+            CallGuard.norm(number)
+        }
+        if (!CallGuard.isValidPattern(cleaned)) return null
         val l = CallGuard.list(c, listName)
-        val n = CallGuard.norm(number)
-        if (l.none { CallGuard.norm(it) == n }) { l.add(n); CallGuard.saveList(c, listName, l) }
+        if (l.none { it == cleaned || (!cleaned.contains('*') && CallGuard.norm(it) == cleaned) }) {
+            l.add(cleaned)
+            CallGuard.saveList(c, listName, l)
+        }
         return uri
     }
 
     override fun getType(uri: Uri): String? = null
-    override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
+    override fun delete(uri: Uri, selection: String?, args: Array<out String>?): Int {
+        val c = context ?: return 0
+        val seg = uri.pathSegments
+        if (seg.firstOrNull() != "guard") return 0
+        val listName = when (seg.getOrNull(1)) { "block" -> "block"; "allow" -> "allow"; else -> return 0 }
+        val target = seg.getOrNull(2)?.trim() ?: args?.firstOrNull()?.trim() ?: return 0
+        val normTarget = CallGuard.norm(target)
+        val l = CallGuard.list(c, listName)
+        val before = l.size
+        l.removeAll { it == target || (normTarget.isNotEmpty() && CallGuard.norm(it) == normTarget) }
+        val removed = before - l.size
+        if (removed > 0) CallGuard.saveList(c, listName, l)
+        return removed
+    }
     override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = 0
 }

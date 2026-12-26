@@ -57,9 +57,11 @@ class SpeedActivity : Activity() {
     private lateinit var bar: ProgressBar
     private lateinit var go: TextView
     @Volatile private var running = false
+    @Volatile private var cancelled = false
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val col = sahlScreen(getString(R.string.speed_t))
         fun big(title: Int): TextView {
             val v = label("—", 34f, R.color.emerald, true)
@@ -89,9 +91,16 @@ class SpeedActivity : Activity() {
         }
     }
 
-    private fun ui(f: () -> Unit) = h.post(f)
+    override fun onDestroy() {
+        cancelled = true
+        h.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    private fun ui(f: () -> Unit) = h.post { if (!isFinishing && !isDestroyed) f() }
 
     private fun start() {
+        cancelled = false
         running = true; go.alpha = 0.5f
         pingV.text = "…"; downV.text = "—"; upV.text = "—"
         Thread {
@@ -100,30 +109,40 @@ class SpeedActivity : Activity() {
                 ui { status.text = getString(R.string.speed_testing_ping) }
                 val times = ArrayList<Long>()
                 for (i in 0..8) {
+                    if (cancelled) return@Thread
                     val t0 = System.nanoTime()
-                    (URL("https://speed.cloudflare.com/__down?bytes=0").openConnection() as HttpURLConnection).apply {
+                    val con = (URL("https://speed.cloudflare.com/__down?bytes=0").openConnection() as HttpURLConnection).apply {
                         connectTimeout = 5000; readTimeout = 5000; useCaches = false
-                        inputStream.use { it.readBytes() }; disconnect()
+                    }
+                    try {
+                        con.inputStream.use { it.readBytes() }
+                    } finally {
+                        con.disconnect()
                     }
                     if (i > 0) times.add((System.nanoTime() - t0) / 1_000_000)
                     ui { bar.progress = i * 2 }
                 }
+                if (cancelled || times.isEmpty()) return@Thread
                 val ping = times.sorted().take(5).average()
-                val jitter = times.zipWithNext { a, b -> abs(a - b) }.average()
+                val jitter = if (times.size > 1) times.zipWithNext { a, b -> abs(a - b) }.average() else 0.0
                 ui { pingV.text = String.format(Locale.US, "%.0f ms", ping); status.text = getString(R.string.speed_jitter, jitter.toInt()) }
 
                 // 2. Download for 10 s
                 val down = measure(10_000, 18, 60) { counter, stop ->
                     while (!stop()) {
                         val con = URL("https://speed.cloudflare.com/__down?bytes=50000000").openConnection() as HttpURLConnection
-                        con.connectTimeout = 8000; con.readTimeout = 8000; con.useCaches = false
-                        con.inputStream.use { inp ->
-                            val buf = ByteArray(64 * 1024)
-                            while (!stop()) { val n = inp.read(buf); if (n < 0) break; counter.addAndGet(n.toLong()) }
+                        con.connectTimeout = 6000; con.readTimeout = 6000; con.useCaches = false
+                        try {
+                            con.inputStream.use { inp ->
+                                val buf = ByteArray(64 * 1024)
+                                while (!stop()) { val n = inp.read(buf); if (n < 0) break; counter.addAndGet(n.toLong()) }
+                            }
+                        } finally {
+                            con.disconnect()
                         }
-                        con.disconnect()
                     }
                 } ?: return@Thread
+                if (cancelled) return@Thread
                 ui { downV.text = mbps(down) }
 
                 // 3. Upload for 8 s
@@ -131,51 +150,69 @@ class SpeedActivity : Activity() {
                 val up = measure(8_000, 60, 100) { counter, stop ->
                     while (!stop()) {
                         val con = URL("https://speed.cloudflare.com/__up").openConnection() as HttpURLConnection
-                        con.doOutput = true; con.requestMethod = "POST"; con.connectTimeout = 8000; con.readTimeout = 8000
-                        con.setFixedLengthStreamingMode(chunk.size)
+                        con.doOutput = true; con.requestMethod = "POST"; con.connectTimeout = 6000; con.readTimeout = 6000
+                        con.setChunkedStreamingMode(64 * 1024)
                         con.setRequestProperty("Content-Type", "application/octet-stream")
-                        con.outputStream.use { out ->
-                            var off = 0
-                            while (off < chunk.size && !stop()) {
-                                val n = minOf(64 * 1024, chunk.size - off); out.write(chunk, off, n); off += n; counter.addAndGet(n.toLong())
+                        try {
+                            con.outputStream.use { out ->
+                                var off = 0
+                                while (off < chunk.size && !stop()) {
+                                    val n = minOf(64 * 1024, chunk.size - off); out.write(chunk, off, n); off += n; counter.addAndGet(n.toLong())
+                                }
                             }
+                            if (!stop()) {
+                                try { con.inputStream.use { it.readBytes() } } catch (_: Exception) { }
+                            }
+                        } finally {
+                            con.disconnect()
                         }
-                        try { con.inputStream.use { it.readBytes() } } catch (_: Exception) { }
-                        con.disconnect()
                     }
                 } ?: return@Thread
+                if (cancelled) return@Thread
                 ui {
                     upV.text = mbps(up); bar.progress = 100
                     status.text = getString(R.string.speed_done, network())
                 }
             } catch (e: Exception) {
-                ui { status.text = getString(R.string.speed_error) }
+                if (!cancelled) ui { status.text = getString(R.string.speed_error) }
             } finally {
                 running = false; ui { go.alpha = 1f; go.text = getString(R.string.speed_again) }
             }
         }.start()
     }
 
-    private fun mbps(bitsPerSec: Double) = String.format(Locale.US, "%.1f Mbps", bitsPerSec / 1_000_000)
+    private fun mbps(bitsPerSec: Double): String {
+        val safe = if (bitsPerSec.isFinite() && bitsPerSec >= 0.0) bitsPerSec else 0.0
+        return String.format(Locale.US, "%.1f Mbps", safe / 1_000_000)
+    }
 
     /** Runs 4 streams for [ms], showing the live speed; returns bits per second (ignoring the first second's ramp-up). */
     private fun measure(ms: Long, p0: Int, p1: Int, work: (AtomicLong, () -> Boolean) -> Unit): Double? {
         val bytes = AtomicLong()
         val start = System.currentTimeMillis()
-        val stop = { System.currentTimeMillis() - start > ms }
+        val stop = { cancelled || (System.currentTimeMillis() - start > ms) }
         val threads = (1..4).map { Thread { try { work(bytes, stop) } catch (_: Exception) { } }.apply { start() } }
         var warm = 0L; var warmAt = 0L
         val target = if (p1 == 60) downV else upV
-        while (threads.any { it.isAlive }) {
+        while (threads.any { it.isAlive } && !cancelled) {
             Thread.sleep(250)
-            val t = System.currentTimeMillis() - start
+            val t = (System.currentTimeMillis() - start).coerceAtLeast(1L)
             if (warmAt == 0L && t >= 1000) { warm = bytes.get(); warmAt = t }
-            val live = if (warmAt > 0 && t > warmAt) (bytes.get() - warm) * 8.0 / ((t - warmAt) / 1000.0) else bytes.get() * 8.0 / (t / 1000.0)
+            val live = if (warmAt > 0 && t > warmAt) {
+                (bytes.get() - warm) * 8.0 / ((t - warmAt) / 1000.0)
+            } else {
+                bytes.get() * 8.0 / (t / 1000.0)
+            }
             ui { target.text = mbps(live); bar.progress = (p0 + (p1 - p0) * minOf(t, ms) / ms).toInt() }
         }
-        val total = System.currentTimeMillis() - start
+        if (cancelled) return null
+        val total = (System.currentTimeMillis() - start).coerceAtLeast(1L)
         if (bytes.get() == 0L) return null
-        return if (warmAt > 0 && total > warmAt) (bytes.get() - warm) * 8.0 / ((total - warmAt) / 1000.0) else bytes.get() * 8.0 / (total / 1000.0)
+        return if (warmAt > 0 && total > warmAt) {
+            (bytes.get() - warm) * 8.0 / ((total - warmAt) / 1000.0)
+        } else {
+            bytes.get() * 8.0 / (total / 1000.0)
+        }
     }
 }
 
@@ -183,6 +220,7 @@ class SpeedActivity : Activity() {
 /** Mobile and Wi-Fi data for today and this month, plus the apps that used the most. */
 class DataActivity : Activity() {
     private lateinit var col: LinearLayout
+    private val loadGen = AtomicLong(0L)
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -199,6 +237,7 @@ class DataActivity : Activity() {
     }
 
     private fun draw() {
+        val gen = loadGen.incrementAndGet()
         while (col.childCount > 1) col.removeViewAt(1)
         if (!allowed()) {
             col.addView(label(getString(R.string.data_need), 16f, R.color.sub))
@@ -206,7 +245,7 @@ class DataActivity : Activity() {
             return
         }
         val p = Tools.prefs(this)
-        val cycleDay = p.getInt("cycleDay", 1)
+        val cycleDay = p.getInt("cycleDay", 1).coerceIn(1, 31)
         val now = System.currentTimeMillis()
         val today = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
         val cycle = (today.clone() as Calendar).apply {
@@ -223,12 +262,18 @@ class DataActivity : Activity() {
             val mCycle = total(ConnectivityManager.TYPE_MOBILE, cycle.timeInMillis)
             val wCycle = total(ConnectivityManager.TYPE_WIFI, cycle.timeInMillis)
             val perApp = HashMap<Int, LongArray>()   // uid → [mobile, wifi]
-            for ((i, type) in listOf(ConnectivityManager.TYPE_MOBILE, ConnectivityManager.TYPE_WIFI).withIndex()) try {
-                val st = nsm.querySummary(type, null, cycle.timeInMillis, now)
-                val bk = NetworkStats.Bucket()
-                while (st.hasNextBucket()) { st.getNextBucket(bk); perApp.getOrPut(bk.uid) { LongArray(2) }[i] += bk.rxBytes + bk.txBytes }
-                st.close()
-            } catch (_: Exception) { }
+            for ((i, type) in listOf(ConnectivityManager.TYPE_MOBILE, ConnectivityManager.TYPE_WIFI).withIndex()) {
+                var st: NetworkStats? = null
+                try {
+                    st = nsm.querySummary(type, null, cycle.timeInMillis, now)
+                    val bk = NetworkStats.Bucket()
+                    while (st.hasNextBucket()) { st.getNextBucket(bk); perApp.getOrPut(bk.uid) { LongArray(2) }[i] += bk.rxBytes + bk.txBytes }
+                } catch (_: Exception) {
+                } finally {
+                    try { st?.close() } catch (_: Exception) {}
+                }
+            }
+            if (loadGen.get() != gen) return@Thread
             val top = perApp.entries.sortedByDescending { it.value[0] + it.value[1] }.take(20)
             val pm = packageManager
             val rows = top.map { (uid, v) ->
@@ -241,6 +286,7 @@ class DataActivity : Activity() {
                 Triple(name, icon, v)
             }
             runOnUiThread {
+                if (isFinishing || isDestroyed || loadGen.get() != gen) return@runOnUiThread
                 col.removeView(loading)
                 col.addSpaced(card().apply {
                     addView(label(getString(R.string.data_today), 14f, R.color.sub))
@@ -251,8 +297,19 @@ class DataActivity : Activity() {
                     addView(label("📶  " + fmtBytes(mCycle) + "     📡  " + fmtBytes(wCycle), 22f, R.color.emerald, true))
                     addView(label(getString(R.string.data_legend), 12f, R.color.sub))
                     addView(sahlButton(getString(R.string.data_change_day)) {
-                        val next = if (cycleDay >= 28) 1 else cycleDay + 1
-                        Tools.prefs(this@DataActivity).edit().putInt("cycleDay", next).apply(); draw()
+                        val picker = android.widget.NumberPicker(this@DataActivity).apply {
+                            minValue = 1; maxValue = 31; value = cycleDay
+                        }
+                        sahlDialog(
+                            getString(R.string.data_change_day),
+                            picker,
+                            getString(android.R.string.cancel) to { it.dismiss() },
+                            getString(android.R.string.ok) to { d ->
+                                Tools.prefs(this@DataActivity).edit().putInt("cycleDay", picker.value).apply()
+                                d.dismiss()
+                                draw()
+                            }
+                        )
                     })
                 })
                 col.addView(label(getString(R.string.data_top), 18f, R.color.emerald, true).apply { setPadding(dp(4), dp(8), 0, dp(6)) })
@@ -306,7 +363,12 @@ class LauncherActivity : Activity() {
             val pm = packageManager
             val all = pm.getInstalledApplications(0).map { App(pm.getApplicationLabel(it).toString(), it.packageName, pm.getApplicationIcon(it)) }
                 .sortedBy { it.label.lowercase() }
-            runOnUiThread { apps.addAll(all); show("") }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                apps.clear()
+                apps.addAll(all)
+                show(search.text?.toString().orEmpty())
+            }
         }.start()
     }
 
@@ -340,36 +402,50 @@ class LauncherActivity : Activity() {
     }
 
     private fun fill(inner: LinearLayout, a: App) {
-        val acts = try {
-            packageManager.getPackageInfo(a.pkg, PackageManager.GET_ACTIVITIES).activities?.filter { it.exported && it.enabled } ?: emptyList()
-        } catch (_: Exception) { emptyList() }
-        if (acts.isEmpty()) { inner.addView(label(getString(R.string.launcher_none), 13f, R.color.sub)); return }
-        inner.addView(label(getString(R.string.launcher_hint), 12f, R.color.sub))
-        for (ai in acts) {
-            val short = ai.name.removePrefix(a.pkg).removePrefix(".")
-            val title = ai.loadLabel(packageManager).toString().takeIf { it != a.label } ?: short.substringAfterLast('.')
-            val v = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)); isClickable = true
-                background = getDrawable(android.R.drawable.list_selector_background)
-                addView(label(title, 14f, R.color.emerald, true)); addView(label(short, 11f, R.color.sub))
-                setOnClickListener {
-                    try { startActivity(Intent().setComponent(ComponentName(a.pkg, ai.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    catch (e: Exception) { Toast.makeText(this@LauncherActivity, getString(R.string.launcher_fail), Toast.LENGTH_SHORT).show() }
-                }
-                setOnLongClickListener { pin(a, ai.name, title); true }
+        val loading = label(getString(R.string.working), 13f, R.color.sub)
+        inner.addView(loading)
+        Thread {
+            val acts = try {
+                packageManager.getPackageInfo(a.pkg, PackageManager.GET_ACTIVITIES).activities?.filter { it.exported && it.enabled } ?: emptyList()
+            } catch (_: Exception) { emptyList() }
+            val items = acts.map { ai ->
+                val short = ai.name.removePrefix(a.pkg).removePrefix(".")
+                val title = ai.loadLabel(packageManager).toString().takeIf { it.isNotBlank() && it != a.label }
+                    ?: short.substringAfterLast('.').ifBlank { a.label }
+                Triple(ai.name, short, title)
             }
-            inner.addView(v)
-        }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                inner.removeView(loading)
+                if (items.isEmpty()) { inner.addView(label(getString(R.string.launcher_none), 13f, R.color.sub)); return@runOnUiThread }
+                inner.addView(label(getString(R.string.launcher_hint), 12f, R.color.sub))
+                for ((clsName, short, title) in items) {
+                    val v = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)); isClickable = true
+                        background = getDrawable(android.R.drawable.list_selector_background)
+                        addView(label(title, 14f, R.color.emerald, true)); addView(label(short, 11f, R.color.sub))
+                        setOnClickListener {
+                            try { startActivity(Intent().setComponent(ComponentName(a.pkg, clsName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            catch (e: Exception) { Toast.makeText(this@LauncherActivity, getString(R.string.launcher_fail), Toast.LENGTH_SHORT).show() }
+                        }
+                        setOnLongClickListener { pin(a, clsName, title); true }
+                    }
+                    inner.addView(v)
+                }
+            }
+        }.start()
     }
 
     /** Puts a shortcut to this exact screen on the home screen. */
     private fun pin(a: App, cls: String, title: String) {
         val sm = getSystemService(ShortcutManager::class.java)
         if (!sm.isRequestPinShortcutSupported) { Toast.makeText(this, R.string.launcher_fail, Toast.LENGTH_SHORT).show(); return }
+        val safeTitle = title.trim().ifEmpty { a.label.trim().ifEmpty { a.pkg } }.take(24)
         val bmp = android.graphics.Bitmap.createBitmap(144, 144, android.graphics.Bitmap.Config.ARGB_8888)
-        a.icon.setBounds(0, 0, 144, 144); a.icon.draw(android.graphics.Canvas(bmp))
+        val copy = a.icon.constantState?.newDrawable()?.mutate() ?: a.icon
+        copy.setBounds(0, 0, 144, 144); copy.draw(android.graphics.Canvas(bmp))
         val info = ShortcutInfo.Builder(this, "$cls#${System.currentTimeMillis()}")
-            .setShortLabel(title.take(24)).setIcon(Icon.createWithBitmap(bmp))
+            .setShortLabel(safeTitle).setIcon(Icon.createWithBitmap(bmp))
             .setIntent(Intent(Intent.ACTION_MAIN).setComponent(ComponentName(a.pkg, cls))).build()
         sm.requestPinShortcut(info, null)
     }
@@ -384,7 +460,12 @@ class ScreenLightActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.attributes = window.attributes.apply { screenBrightness = 1f }
+        window.attributes = window.attributes.apply {
+            screenBrightness = 1f
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         val hint = label(getString(R.string.light_hint), 14f, R.color.sub).apply { gravity = Gravity.CENTER; setTextColor(0x88000000.toInt()) }
         val root = FrameLayout(this).apply {
             setBackgroundColor(colors[0])
@@ -393,6 +474,24 @@ class ScreenLightActivity : Activity() {
         }
         setContentView(root)
         root.applySafeInsets()
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        applyImmersive()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersive()
+    }
+
+    private fun applyImmersive() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.let { c ->
+                c.hide(android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars())
+                c.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        }
     }
 }

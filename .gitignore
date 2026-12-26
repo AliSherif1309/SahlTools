@@ -2,3 +2,12 @@
 
 app/src/main/assets/en_words.txt
 .gradle/
+.idea/
+local.properties
+build/
+app/build/
+.cxx/
+app/.cxx/
+*.apk
+*.log
+

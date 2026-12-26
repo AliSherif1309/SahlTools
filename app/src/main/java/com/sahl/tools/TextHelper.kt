@@ -16,14 +16,37 @@ import android.widget.Toast
 
 /** Bilingual text utilities: AR↔EN keyboard layout fixer, digit normalizer, whitespace cleaner, clipboard wipe. */
 object TextTools {
-    private val enKeys = "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?"
-    private val arKeys = "ذ1234567890-=ضصثقفغعهخحجد\\شسيبلاتنمكطئءؤرىةوزظًٌَُلإإ‘÷×؛<>|ٍِ][لأأـ،/:\"~ْ}{لآآ’,.؟"
+    // Standard Arabic 101 PC keyboard layout (exact 1:1 + 2-char ligature pairs for b/B/G/T).
+    private val enToArPairs: List<Pair<Char, String>> = listOf(
+        '`' to "ذ", '1' to "1", '2' to "2", '3' to "3", '4' to "4", '5' to "5",
+        '6' to "6", '7' to "7", '8' to "8", '9' to "9", '0' to "0", '-' to "-", '=' to "=",
+        'q' to "ض", 'w' to "ص", 'e' to "ث", 'r' to "ق", 't' to "ف", 'y' to "غ",
+        'u' to "ع", 'i' to "ه", 'o' to "خ", 'p' to "ح", '[' to "ج", ']' to "د", '\\' to "\\",
+        'a' to "ش", 's' to "س", 'd' to "ي", 'f' to "ب", 'g' to "ل", 'h' to "ا",
+        'j' to "ت", 'k' to "ن", 'l' to "م", ';' to "ك", '\'' to "ط",
+        'z' to "ئ", 'x' to "ء", 'c' to "ؤ", 'v' to "ر", 'b' to "لا", 'n' to "ى",
+        'm' to "ة", ',' to "و", '.' to "ز", '/' to "ظ",
+        'Q' to "َ", 'W' to "ً", 'E' to "ُ", 'R' to "ٌ", 'T' to "لإ", 'Y' to "إ",
+        'U' to "‘", 'I' to "÷", 'O' to "×", 'P' to "؛", '{' to "<", '}' to ">", '|' to "|",
+        'A' to "ِ", 'S' to "ٍ", 'D' to "]", 'F' to "[", 'G' to "لأ", 'H' to "أ",
+        'J' to "ـ", 'K' to "،", 'L' to "/", ':' to ":", '"' to "\"",
+        'Z' to "~", 'X' to "ْ", 'C' to "}", 'V' to "{", 'B' to "لآ", 'N' to "آ",
+        'M' to "’", '<' to ",", '>' to ".", '?' to "؟"
+    )
 
-    private val enToArMap = HashMap<Char, Char>().apply {
-        for (i in 0 until minOf(enKeys.length, arKeys.length)) put(enKeys[i], arKeys[i])
-    }
-    private val arToEnMap = HashMap<Char, Char>().apply {
-        for (i in 0 until minOf(enKeys.length, arKeys.length)) putIfAbsent(arKeys[i], enKeys[i])
+    private val enToArMap: Map<Char, String> = enToArPairs.toMap()
+
+    private val arLigatureToEn: Map<String, Char> = mapOf(
+        "لا" to 'b',
+        "لآ" to 'B',
+        "لأ" to 'G',
+        "لإ" to 'T',
+    )
+
+    private val arSingleToEn: Map<Char, Char> = HashMap<Char, Char>().apply {
+        for ((en, ar) in enToArPairs) {
+            if (ar.length == 1) putIfAbsent(ar[0], en)
+        }
     }
 
     fun enToAr(s: String): String = buildString(s.length) {
@@ -31,7 +54,21 @@ object TextTools {
     }
 
     fun arToEn(s: String): String = buildString(s.length) {
-        for (ch in s) append(arToEnMap[ch] ?: ch)
+        var i = 0
+        while (i < s.length) {
+            if (i + 1 < s.length) {
+                val two = s.substring(i, i + 2)
+                val lig = arLigatureToEn[two]
+                if (lig != null) {
+                    append(lig)
+                    i += 2
+                    continue
+                }
+            }
+            val ch = s[i]
+            append(arSingleToEn[ch] ?: ch)
+            i++
+        }
     }
 
     fun toWesternDigits(s: String): String = buildString(s.length) {
@@ -74,6 +111,8 @@ class TextHelperActivity : Activity() {
         val readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true) ||
             intent.action != Intent.ACTION_PROCESS_TEXT
 
+        val undoStack = ArrayDeque<String>()
+
         val col = sahlScreen(getString(R.string.th_t))
         val edit = EditText(this).apply {
             hint = getString(R.string.th_hint)
@@ -84,27 +123,45 @@ class TextHelperActivity : Activity() {
             setTextColor(getColor(R.color.text))
             setText(initial)
         }
+        fun applyTransform(fn: (String) -> String) {
+            val cur = edit.text.toString()
+            val next = fn(cur)
+            if (next != cur) {
+                if (undoStack.size >= 20) undoStack.removeFirst()
+                undoStack.addLast(cur)
+                edit.setText(next)
+                edit.setSelection(next.length)
+            }
+        }
+
         col.addSpaced(card().apply {
             addView(edit, LinearLayout.LayoutParams(-1, -2))
             addView(row(
                 sahlButton(getString(R.string.paste_link)) {
                     val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
                     val t = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@TextHelperActivity)?.toString() ?: ""
-                    edit.setText(t)
+                    applyTransform { t }
                 },
                 sahlButton(getString(R.string.copy)) { copy(edit.text.toString()) },
-                sahlButton(getString(R.string.clear)) { edit.setText("") }
+                sahlButton("↶") {
+                    if (undoStack.isNotEmpty()) {
+                        val prev = undoStack.removeLast()
+                        edit.setText(prev)
+                        edit.setSelection(prev.length)
+                    }
+                },
+                sahlButton(getString(R.string.clear)) { applyTransform { "" } }
             ))
         })
 
         col.addSpaced(card().apply {
             addView(label(getString(R.string.th_tools), 16f, R.color.emerald, true).apply { setPadding(0, 0, 0, dp(4)) })
             addView(actions(
-                sahlButton(getString(R.string.th_en_to_ar)) { edit.setText(TextTools.enToAr(edit.text.toString())) },
-                sahlButton(getString(R.string.th_ar_to_en)) { edit.setText(TextTools.arToEn(edit.text.toString())) },
-                sahlButton(getString(R.string.th_to_western)) { edit.setText(TextTools.toWesternDigits(edit.text.toString())) },
-                sahlButton(getString(R.string.th_to_arabic)) { edit.setText(TextTools.toArabicDigits(edit.text.toString())) },
-                sahlButton(getString(R.string.th_clean)) { edit.setText(TextTools.cleanWhitespace(edit.text.toString())) }
+                sahlButton(getString(R.string.th_en_to_ar)) { applyTransform(TextTools::enToAr) },
+                sahlButton(getString(R.string.th_ar_to_en)) { applyTransform(TextTools::arToEn) },
+                sahlButton(getString(R.string.th_to_western)) { applyTransform(TextTools::toWesternDigits) },
+                sahlButton(getString(R.string.th_to_arabic)) { applyTransform(TextTools::toArabicDigits) },
+                sahlButton(getString(R.string.th_clean)) { applyTransform(TextTools::cleanWhitespace) }
             ))
         })
 

@@ -198,10 +198,13 @@ class DigestActivity : Activity() {
             refresh()
         }
         testBtn = pillAction(getString(R.string.dg_test_digest), R.color.tonal, R.color.emerald) {
-            if (Build.VERSION.SDK_INT >= 33) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 10)
+            } else {
+                DigestScheduler.sendDigestNotification(this, isTest = true)
             }
-            DigestScheduler.sendDigestNotification(this, isTest = true)
         }
         sumActions.addView(markAllBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         sumActions.addView(testBtn)
@@ -260,23 +263,45 @@ class DigestActivity : Activity() {
         val sv = ScrollView(this).apply { clipToPadding = false; addView(rootCol) }
         setContentView(sv)
         sv.applySafeInsets(includeIme = true)
+        intent.getStringExtra("extra_day")?.toIntOrNull()?.let { if (it > 20000101) selectedDay = it }
+        intent.getStringExtra("extra_query")?.takeIf { it.isNotBlank() }?.let { q ->
+            searchEdit.setText(q)
+            searchQuery = q.trim().lowercase()
+        }
         refresh()
+    }
+
+    private var receiverRegistered = false
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 10 && grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            DigestScheduler.sendDigestNotification(this, isTest = true)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         val f = IntentFilter(DIGEST_CHANGED)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(receiver, f, RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(receiver, f)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receiver, f, RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, f)
+            }
+            receiverRegistered = true
+        } catch (_: Throwable) {
+            receiverRegistered = false
         }
         refresh()
     }
 
     override fun onPause() {
-        unregisterReceiver(receiver)
+        if (receiverRegistered) {
+            receiverRegistered = false
+            try { unregisterReceiver(receiver) } catch (_: Throwable) {}
+        }
         super.onPause()
     }
 

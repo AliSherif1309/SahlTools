@@ -47,8 +47,13 @@ class MainActivity : Activity() {
     private var freezerVal: TextView? = null
     private var gentleRemembranceView: TextView? = null
     private var lastPrayerState: SahlPrayerStateClient.PrayerState = SahlPrayerStateClient.standaloneFallback()
+    private var receiverRegistered = false
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         runOnUiThread { refreshStatusStrip() }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(Sahl.wrap(newBase))
     }
 
     private fun pinnedIds(): MutableSet<String> =
@@ -190,6 +195,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        applySahlSystemBars()
         font = resources.getFont(R.font.thmanyah)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(32)) }
 
@@ -287,15 +293,44 @@ class MainActivity : Activity() {
         list.addView(buildStatusStripCard(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         // Search + category shortcuts
+        val searchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(getColor(R.color.card))
+                setStroke(dp(1), getColor(R.color.line))
+            }
+            setPadding(dp(12), dp(2), dp(6), dp(2))
+        }
+        searchBox.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_search)
+            imageTintList = ColorStateList.valueOf(getColor(R.color.sub))
+        }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
+        val clearSearch = text("✕", 16f, R.color.sub, true).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+        }
         val search = android.widget.EditText(this).apply {
-            hint = getString(R.string.search_tools); typeface = font; setSingleLine(); textSize = 16f
+            hint = getString(R.string.search_tools); typeface = font; setSingleLine(); textSize = 15.5f
+            background = null
+            setTextColor(getColor(R.color.text))
+            setHintTextColor(getColor(R.color.sub))
+            setPadding(0, dp(10), 0, dp(10))
             addTextChangedListener(object : android.text.TextWatcher {
-                override fun afterTextChanged(e: android.text.Editable?) = filter(e.toString())
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    val s = e?.toString().orEmpty()
+                    clearSearch.visibility = if (s.isEmpty()) View.GONE else View.VISIBLE
+                    filter(s)
+                }
                 override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
                 override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
             })
         }
-        list.addView(search, LinearLayout.LayoutParams(-1, -2))
+        clearSearch.setOnClickListener { search.setText("") }
+        searchBox.addView(search, LinearLayout.LayoutParams(0, -2, 1f))
+        searchBox.addView(clearSearch, LinearLayout.LayoutParams(-2, -2))
+        list.addView(searchBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         val chips = LinearLayout(this)
         list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
@@ -321,10 +356,22 @@ class MainActivity : Activity() {
         }
         utilityCards(list)
         renderFavorites()
-        for ((header, _) in sections) chips.addView(text((header as TextView).text, 14f, R.color.card, true).apply {
-            setPadding(dp(14), dp(8), dp(14), dp(8)); background = rounded(R.color.emerald, 18)
-            setOnClickListener { search.setText(""); scroller.post { scroller.smoothScrollTo(0, header.top) } }
-        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8); topMargin = dp(6) })
+        for ((header, _) in sections) {
+            val secTitle = (header.tag as? String)?.ifBlank { (header as TextView).text.toString() }
+                ?: (header as TextView).text.toString()
+            chips.addView(text(secTitle, 13.5f, R.color.card, true).apply {
+                setPadding(dp(14), dp(8), dp(14), dp(8)); background = rounded(R.color.emerald, 18)
+                setOnClickListener {
+                    search.setText("")
+                    val collapsed = collapsedSections()
+                    if (collapsed.remove(secTitle)) {
+                        Tools.prefs(this@MainActivity).edit().putStringSet("collapsed_sections", collapsed).apply()
+                        filter("")
+                    }
+                    scroller.post { scroller.smoothScrollTo(0, header.top) }
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8); topMargin = dp(6) })
+        }
 
         list.addView(
             button(getString(R.string.check_updates) + "  ·  v" + BuildConfig.VERSION_NAME) { checkUpdate(true) },
@@ -695,7 +742,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         val f = IntentFilter(Tools.CHANGED)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(receiver, f)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(receiver, f)
+            receiverRegistered = true
+        } catch (_: Throwable) {
+            receiverRegistered = false
+        }
         sync()
         refreshGentleRemembrance()
     }
@@ -720,7 +772,10 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        unregisterReceiver(receiver)
+        if (receiverRegistered) {
+            receiverRegistered = false
+            try { unregisterReceiver(receiver) } catch (_: Throwable) {}
+        }
         super.onPause()
     }
 
