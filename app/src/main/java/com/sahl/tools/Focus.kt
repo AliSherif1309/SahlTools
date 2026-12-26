@@ -34,13 +34,22 @@ object Focus {
     fun acts(c: Context) = (listOf(c.getString(R.string.fo_general)) +
         p(c).getString("focus_acts", "")!!.split('\n').filter { it.isNotBlank() }).distinct()
 
+    @Volatile private var cachedSessions: List<Session>? = null
+
     fun sessions(c: Context): List<Session> {
+        cachedSessions?.let { return it }
         val a = try { JSONArray(p(c).getString("focus_sessions", "[]")) } catch (_: Exception) { JSONArray() }
-        return (0 until a.length()).map { a.getJSONObject(it).let { o -> Session(o.getLong("s"), o.getLong("e"), o.optString("a")) } }
+        val parsed = (0 until a.length()).map { a.getJSONObject(it).let { o -> Session(o.getLong("s"), o.getLong("e"), o.optString("a")) } }
+        cachedSessions = parsed
+        return parsed
     }
 
-    private fun save(c: Context, l: List<Session>) = p(c).edit().putString("focus_sessions",
-        JSONArray(l.takeLast(3000).map { JSONObject().put("s", it.start).put("e", it.end).put("a", it.act) }).toString()).apply()
+    private fun save(c: Context, l: List<Session>) {
+        val trimmed = l.takeLast(3000)
+        cachedSessions = trimmed
+        p(c).edit().putString("focus_sessions",
+            JSONArray(trimmed.map { JSONObject().put("s", it.start).put("e", it.end).put("a", it.act) }).toString()).apply()
+    }
 
     /** Optional session length in minutes (0 = open-ended). */
     fun lengthMin(c: Context) = p(c).getInt("focus_len", 0)
@@ -73,7 +82,8 @@ object Focus {
         val now = System.currentTimeMillis()
         val r = running(c); if (r == 0L) return
         val len = lengthMin(c)
-        if (len > 0) setExact(am, r + len * 60_000L, alarmIntent(c, "len"))
+        val lenAt = r + len * 60_000L
+        if (len > 0 && lenAt > now) setExact(am, lenAt, alarmIntent(c, "len"))
         val left = goalMin(c) - minutesOn(c, 0)
         if (left > 0) setExact(am, now + left * 60_000L, alarmIntent(c, "goal"))
     }
@@ -108,25 +118,29 @@ object Focus {
 
     /** Loud-enough alert (sound + vibration) shown as its own notification. */
     fun alert(c: Context, title: String, text: String) {
-        val nm = c.getSystemService(NotificationManager::class.java)
+        val nm = c.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel("focus_alert", c.getString(R.string.fo_alerts), NotificationManager.IMPORTANCE_HIGH).apply {
             enableVibration(true); vibrationPattern = longArrayOf(0, 400, 200, 400)
         })
         val open = PendingIntent.getActivity(c, 34, Intent(c, FocusActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        nm.notify(35, SahlNotif.apply(c, Notification.Builder(c, "focus_alert"))
-            .setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true).build())
+        try {
+            nm.notify(35, SahlNotif.apply(c, Notification.Builder(c, "focus_alert"))
+                .setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true).build())
+        } catch (_: SecurityException) {}
     }
 
     /** Stops and saves the session (sessions under 1 minute are dropped). */
-    fun stop(c: Context, keep: Boolean = true) {
+    fun stop(c: Context, keep: Boolean = true, flushDigest: Boolean = true) {
         val s = running(c); if (s == 0L) return
         val now = System.currentTimeMillis()
         if (keep && now - s >= 60_000) save(c, sessions(c) + Session(s, now, activity(c)))
         p(c).edit().putLong("focus_start", 0L).apply()
-        c.getSystemService(NotificationManager::class.java).cancel(31)
+        c.getSystemService(NotificationManager::class.java)?.cancel(31)
         cancelAlarms(c)
-        restoreDnd(c)
-        DigestScheduler.flushQuietBatch(c)
+        if (flushDigest) {
+            restoreDnd(c)
+            DigestScheduler.flushQuietBatch(c)
+        }
         FocusTile.refresh(c)
     }
 
@@ -148,9 +162,9 @@ object Focus {
         add(Calendar.DAY_OF_YEAR, -offset)
     }.timeInMillis
 
-    /** Minutes worked on a given day (0 = today), including the running session. */
+    /** Minutes worked on a given day (0 = today), including the running session (DST-safe). */
     fun minutesOn(c: Context, offset: Int): Long {
-        val from = dayStart(offset); val to = from + 86_400_000L
+        val from = dayStart(offset); val to = dayStart(offset - 1)
         var ms = sessions(c).sumOf { maxOf(0L, minOf(it.end, to) - maxOf(it.start, from)) }
         val r = running(c)
         if (r != 0L) ms += maxOf(0L, minOf(System.currentTimeMillis(), to) - maxOf(r, from))
@@ -176,12 +190,14 @@ object Focus {
 
     /** A notification with a live timer while a session runs (no background service needed). */
     fun notify(c: Context) {
-        val nm = c.getSystemService(NotificationManager::class.java)
+        val nm = c.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel("focus", c.getString(R.string.fo_t), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(c, 31, Intent(c, FocusActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        nm.notify(31, SahlNotif.apply(c, Notification.Builder(c, "focus"))
-            .setContentTitle(c.getString(R.string.fo_running, activity(c)))
-            .setWhen(running(c)).setUsesChronometer(true).setShowWhen(true).setOngoing(true).setContentIntent(open).build())
+        try {
+            nm.notify(31, SahlNotif.apply(c, Notification.Builder(c, "focus"))
+                .setContentTitle(c.getString(R.string.fo_running, activity(c)))
+                .setWhen(running(c)).setUsesChronometer(true).setShowWhen(true).setOngoing(true).setContentIntent(open).build())
+        } catch (_: SecurityException) {}
     }
 }
 
@@ -251,6 +267,7 @@ class FocusActivity : Activity() {
     private val h = Handler(Looper.getMainLooper())
     private lateinit var col: LinearLayout
     private lateinit var timer: TextView
+    private var lenLeftLabel: TextView? = null
     private lateinit var goalBar: ProgressBar
     private lateinit var goalText: TextView
     private val tick = object : Runnable { override fun run() { update(); h.postDelayed(this, 1000) } }
@@ -301,10 +318,12 @@ class FocusActivity : Activity() {
                 isChecked = Tools.prefs(this@FocusActivity).getBoolean("focus_break", false)
                 setOnCheckedChangeListener { _, on -> Tools.prefs(this@FocusActivity).edit().putBoolean("focus_break", on).apply() }
             })
-            if (running && len > 0) {
+            lenLeftLabel = if (running && len > 0) {
                 val left = Focus.running(this@FocusActivity) + len * 60_000L - System.currentTimeMillis()
-                addView(label(if (left > 0) getString(R.string.fo_len_left, Focus.fmt(left)) else getString(R.string.fo_len_done_t), 13f, R.color.emerald, true).apply { gravity = Gravity.CENTER })
-            }
+                label(if (left > 0) getString(R.string.fo_len_left, Focus.fmt(left)) else getString(R.string.fo_len_done_t), 13f, R.color.emerald, true).apply {
+                    gravity = Gravity.CENTER
+                }.also { addView(it) }
+            } else null
             addView(label(getString(R.string.fo_hint), 12f, R.color.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
         })
 
@@ -320,9 +339,14 @@ class FocusActivity : Activity() {
                     setPadding(dp(12), dp(8), dp(12), dp(8))
                     background = rounded(if (a == current) R.color.emerald else R.color.bg, 16)
                     setOnClickListener {
-                        // switching activity while running: save what was done so far and continue on the new one
-                        if (Focus.running(this@FocusActivity) != 0L && a != current) { Focus.stop(this@FocusActivity); Tools.prefs(this@FocusActivity).edit().putString("focus_act", a).apply(); Focus.start(this@FocusActivity) }
-                        else Tools.prefs(this@FocusActivity).edit().putString("focus_act", a).apply()
+                        // switching activity while running: save what was done so far and continue without flushing quiet batch
+                        if (Focus.running(this@FocusActivity) != 0L && a != current) {
+                            Focus.stop(this@FocusActivity, keep = true, flushDigest = false)
+                            Tools.prefs(this@FocusActivity).edit().putString("focus_act", a).apply()
+                            Focus.start(this@FocusActivity)
+                        } else {
+                            Tools.prefs(this@FocusActivity).edit().putString("focus_act", a).apply()
+                        }
                         draw()
                     }
                     setOnLongClickListener {
@@ -335,7 +359,9 @@ class FocusActivity : Activity() {
                 }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6); bottomMargin = dp(6) })
             }
             addView(wrap)
-            val input = EditText(this@FocusActivity).apply { hint = getString(R.string.fo_new_hint); typeface = sahlFont(); setSingleLine() }
+            val input = EditText(this@FocusActivity).apply {
+                hint = getString(R.string.fo_new_hint); typeface = sahlFont(); setTextColor(getColor(R.color.text)); setSingleLine()
+            }
             addView(input, LinearLayout.LayoutParams(-1, -2))
             addView(sahlButton("＋ " + getString(R.string.fo_add)) {
                 val t = input.text.toString().trim()
@@ -439,7 +465,13 @@ class FocusActivity : Activity() {
 
     private fun update() {
         val r = Focus.running(this)
-        timer.text = Focus.fmt(if (r == 0L) 0 else System.currentTimeMillis() - r)
+        val now = System.currentTimeMillis()
+        timer.text = Focus.fmt(if (r == 0L) 0 else now - r)
+        val len = Focus.lengthMin(this)
+        if (r != 0L && len > 0) {
+            val left = r + len * 60_000L - now
+            lenLeftLabel?.text = if (left > 0) getString(R.string.fo_len_left, Focus.fmt(left)) else getString(R.string.fo_len_done_t)
+        }
         val today = Focus.minutesOn(this, 0); val goal = Focus.goalMin(this)
         goalBar.progress = (today * 100 / goal.coerceAtLeast(1)).toInt().coerceAtMost(100)
         goalText.text = if (today >= goal) "✓ " + getString(R.string.fo_goal_done, Focus.hm(today))

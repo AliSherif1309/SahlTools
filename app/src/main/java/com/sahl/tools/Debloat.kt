@@ -67,7 +67,7 @@ object Bloat {
         "com.google.android.apps.wellbeing" to Info(CAUTION, "Google", "Digital Wellbeing / bedtime mode"),
         "com.google.android.apps.photos" to Info(CAUTION, "Google", "Google Photos — back up first"),
         "com.google.android.apps.docs" to Info(CAUTION, "Google", "Google Drive"),
-        "com.google.android.youtube" to Info(CAUTION, "Google", "YouTube (you use a patched one)"),
+        "com.google.android.youtube" to Info(CAUTION, "Google", "YouTube"),
         "com.google.android.apps.maps" to Info(CAUTION, "Google", "Google Maps"),
         "com.google.android.apps.messaging" to Info(CAUTION, "Google", "Google Messages — keep if it's your SMS app"),
         "com.google.android.apps.restore" to Info(SAFE, "Google", "Restore from old phone (setup only)"),
@@ -96,7 +96,11 @@ class DebloatActivity : Activity() {
     private var query = ""
     private var all: List<ApplicationInfo> = emptyList()
     private val selected = LinkedHashSet<String>()
-    private val listener = Shizuku.OnRequestPermissionResultListener { _, r -> runOnUiThread { if (r == PackageManager.PERMISSION_GRANTED) draw() } }
+    private val tabBtns = ArrayList<android.widget.Button>()
+    private var shizukuWasReady = false
+    private val listener = Shizuku.OnRequestPermissionResultListener { _, r ->
+        runOnUiThread { if (!isFinishing && !isDestroyed && r == PackageManager.PERMISSION_GRANTED) draw() }
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -104,14 +108,21 @@ class DebloatActivity : Activity() {
         try { Shizuku.addRequestPermissionResultListener(listener) } catch (_: Throwable) { }
         draw()
     }
+    override fun onResume() {
+        super.onResume()
+        val nowReady = Shell.ready()
+        if (nowReady != shizukuWasReady) draw()
+    }
     override fun onDestroy() { try { Shizuku.removeRequestPermissionResultListener(listener) } catch (_: Throwable) { }; super.onDestroy() }
 
     private fun draw() {
         while (col.childCount > 1) col.removeViewAt(1)
+        shizukuWasReady = Shell.ready()
         if (!shizukuGate(col, R.string.db_need_shizuku)) return
         col.addView(label(getString(R.string.db_warning), 13f, R.color.sub).apply { setPadding(dp(4), 0, dp(4), dp(8)) })
         col.addView(EditText(this).apply {
             hint = getString(R.string.launcher_search); typeface = sahlFont(); setTextColor(getColor(R.color.text)); setSingleLine()
+            setText(query)
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) { query = s.toString(); show() }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -119,9 +130,13 @@ class DebloatActivity : Activity() {
             })
         }, LinearLayout.LayoutParams(-1, -2))
         val tabs = listOf(R.string.db_suggested, R.string.db_system, R.string.db_removed, R.string.db_user)
+        tabBtns.clear()
         val tabRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tabRow.addView(row(*tabs.take(2).mapIndexed { i, t -> sahlButton(getString(t)) { tab = i; selected.clear(); show() } }.toTypedArray()))
-        tabRow.addView(row(*tabs.drop(2).mapIndexed { i, t -> sahlButton(getString(t)) { tab = i + 2; selected.clear(); show() } }.toTypedArray()))
+        fun makeTab(idx: Int, strRes: Int) = sahlButton(getString(strRes), if (tab == idx) SahlButtonStyle.PRIMARY else SahlButtonStyle.TONAL) {
+            tab = idx; selected.clear(); styleTabs(); show()
+        }.also { tabBtns.add(it) }
+        tabRow.addView(row(makeTab(0, tabs[0]), makeTab(1, tabs[1])).apply { setPadding(0, dp(4), 0, dp(4)) })
+        tabRow.addView(row(makeTab(2, tabs[2]), makeTab(3, tabs[3])).apply { setPadding(0, 0, 0, dp(4)) })
         col.addView(tabRow)
         // Action bar for ticked apps
         bar = label("", 15f, R.color.card, true).apply {
@@ -134,12 +149,24 @@ class DebloatActivity : Activity() {
         load()
     }
 
+    private fun styleTabs() {
+        for ((idx, b) in tabBtns.withIndex()) {
+            val active = idx == tab
+            b.background = rounded(if (active) R.color.emerald else R.color.tonal, 20)
+            b.setTextColor(if (active) android.graphics.Color.WHITE else getColor(R.color.emerald))
+        }
+    }
+
     private fun load() {
         list.removeAllViews(); list.addView(label(getString(R.string.working), 14f, R.color.sub))
         Thread {
             val a = packageManager.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.MATCH_DISABLED_COMPONENTS)
                 .sortedBy { packageManager.getApplicationLabel(it).toString().lowercase() }
-            runOnUiThread { all = a; show() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                all = a
+                show()
+            }
         }.start()
     }
 
@@ -150,21 +177,25 @@ class DebloatActivity : Activity() {
     private fun show() {
         list.removeAllViews()
         val pm = packageManager
+        val frozenSet = Freezer.list(this)
         val shown = all.filter {
             when (tab) {
                 0 -> it.packageName in Bloat.known && !off(it)
                 1 -> system(it) && !off(it)
-                2 -> off(it) && !Freezer.list(this).contains(it.packageName)
+                2 -> off(it) && it.packageName !in frozenSet
                 else -> !system(it) && !off(it)
             } && (query.isBlank() || pm.getApplicationLabel(it).contains(query, true) || it.packageName.contains(query, true))
-        }.sortedBy { Bloat.known[it.packageName]?.level ?: 9 }
+        }.sortedWith(
+            if (tab == 0) compareBy({ Bloat.known[it.packageName]?.group ?: "" }, { Bloat.known[it.packageName]?.level ?: 9 })
+            else compareBy { Bloat.known[it.packageName]?.level ?: 9 }
+        )
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(label(getString(R.string.launcher_count, shown.size), 13f, R.color.sub), LinearLayout.LayoutParams(0, -2, 1f))
         if (tab == 0) head.addView(sahlButton(getString(R.string.db_select_safe)) {
             shown.filter { Bloat.known[it.packageName]?.level == Bloat.SAFE }.forEach { selected.add(it.packageName) }; show()
         })
         if (tab == 2 && shown.isNotEmpty()) head.addView(sahlButton("↩  " + getString(R.string.db_restore_all)) {
-            run(shown.map { restoreCmd(it) })
+            runBatch(shown.map { it.packageName to restoreCmd(it) })
         })
         list.addView(head)
         if (tab == 0 && shown.isEmpty()) list.addView(label(getString(R.string.db_nothing), 14f, R.color.sub))
@@ -206,8 +237,8 @@ class DebloatActivity : Activity() {
             info?.level == Bloat.SAFE -> chips.addView(chip("✓ " + getString(R.string.db_safe), 0xFF2E7D32.toInt()))
             info?.level == Bloat.CAUTION -> chips.addView(chip("⚠ " + getString(R.string.db_caution), 0xFFE65100.toInt()))
         }
-        if (!installed(a)) chips.addView(chip(getString(R.string.db_is_removed), 0xFF6A1B9A.toInt()).apply { (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(4) })
-        else if (Freezer.isFrozen(this, pkg)) chips.addView(chip(getString(R.string.db_is_disabled), 0xFF455A64.toInt()))
+        if (!installed(a)) chips.addView(chip(getString(R.string.db_is_removed), 0xFF6A1B9A.toInt()), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) })
+        else if (Freezer.isFrozen(this, pkg)) chips.addView(chip(getString(R.string.db_is_disabled), 0xFF455A64.toInt()), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) })
         t.addView(chips)
         info?.let { t.addView(label(it.note, 12f, R.color.sub)) }
         r.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
@@ -221,33 +252,42 @@ class DebloatActivity : Activity() {
         bar.text = getString(R.string.db_selected, selected.size)
     }
 
-    private fun restoreCmd(a: ApplicationInfo) =
-        if (!installed(a)) "cmd package install-existing --user 0 ${a.packageName}" else "pm enable ${a.packageName}; pm unsuspend --user 0 ${a.packageName}"
+    private fun currentUserId(): Int = android.os.Process.myUid() / 100000
+
+    private fun restoreCmd(a: ApplicationInfo): String {
+        val uid = currentUserId()
+        return if (!installed(a)) "cmd package install-existing --user $uid ${a.packageName}"
+        else "pm enable ${a.packageName}; pm unsuspend --user $uid ${a.packageName}"
+    }
 
     /** What to do with the ticked apps. */
     private fun batchMenu() {
         val apps = all.filter { it.packageName in selected }
+        val uid = currentUserId()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(label(apps.joinToString(", ") { packageManager.getApplicationLabel(it) }, 13f, R.color.sub))
         val caution = apps.count { Bloat.known[it.packageName]?.level == Bloat.CAUTION || it.packageName !in Bloat.known }
         if (caution > 0 && tab != 2) box.addView(label("⚠  " + getString(R.string.db_batch_caution, caution), 13f).apply { setPadding(0, dp(8), 0, 0) })
         val buttons = if (tab == 2) arrayOf(
             getString(android.R.string.cancel) to { d: android.app.AlertDialog -> d.dismiss() },
-            getString(R.string.db_restore) to { d: android.app.AlertDialog -> d.dismiss(); run(apps.map { restoreCmd(it) }) })
+            getString(R.string.db_restore) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to restoreCmd(it) }) })
         else arrayOf(
             getString(android.R.string.cancel) to { d: android.app.AlertDialog -> d.dismiss() },
-            getString(R.string.db_disable) to { d: android.app.AlertDialog -> d.dismiss(); run(apps.map { "pm disable-user --user 0 ${it.packageName}" }) },
-            getString(R.string.db_uninstall) to { d: android.app.AlertDialog -> d.dismiss(); run(apps.map { "pm uninstall -k --user 0 ${it.packageName}" }) })
+            getString(R.string.db_disable) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to "pm disable-user --user $uid ${it.packageName}" }) },
+            getString(R.string.db_uninstall) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to "pm uninstall -k --user $uid ${it.packageName}" }) })
         sahlDialog(getString(R.string.db_selected, apps.size), box, *buttons)
     }
 
-    private fun run(cmds: List<String>) {
+    private fun runBatch(pkgCmds: List<Pair<String, String>>) {
         bar.visibility = View.VISIBLE; bar.text = getString(R.string.working)
         Thread {
             var ok = 0
-            for (c in cmds) if (!c.contains(Regex("\\b(" + Freezer.protectedPkgs.joinToString("|") { Regex.escape(it) } + ")$")) && Shell.run(c).first == 0) ok++
+            for ((pkg, c) in pkgCmds) {
+                if (pkg !in Freezer.protectedPkgs && Freezer.isSafePackageName(pkg) && Shell.run(c).first == 0) ok++
+            }
             runOnUiThread {
-                Toast.makeText(this, getString(R.string.db_batch_done, ok, cmds.size), Toast.LENGTH_LONG).show()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                Toast.makeText(this, getString(R.string.db_batch_done, ok, pkgCmds.size), Toast.LENGTH_LONG).show()
                 selected.clear(); load()
             }
         }.start()

@@ -143,9 +143,17 @@ object LinkOptimizer {
         val beforeQuery = if (queryIdx >= 0) beforeFrag.substring(0, queryIdx) else beforeFrag
         val rawQuery = if (queryIdx >= 0) beforeFrag.substring(queryIdx + 1) else null
 
-        val slashIdx = beforeQuery.indexOf('/')
+        // WHATWG URL standard treats both '/' and '\\' as authority terminators in http(s);
+        // splitting on the earliest of either prevents backslash host-confusion phishing bypasses.
+        val fSlashIdx = beforeQuery.indexOf('/')
+        val bSlashIdx = beforeQuery.indexOf('\\')
+        val slashIdx = when {
+            fSlashIdx >= 0 && bSlashIdx >= 0 -> minOf(fSlashIdx, bSlashIdx)
+            fSlashIdx >= 0 -> fSlashIdx
+            else -> bSlashIdx
+        }
         val authority = if (slashIdx >= 0) beforeQuery.substring(0, slashIdx) else beforeQuery
-        val path = if (slashIdx >= 0) beforeQuery.substring(slashIdx) else ""
+        val path = if (slashIdx >= 0) beforeQuery.substring(slashIdx).replace('\\', '/') else ""
         if (authority.isEmpty()) return null
 
         val atIdx = authority.lastIndexOf('@')
@@ -268,12 +276,12 @@ object LinkOptimizer {
             host == "l.instagram.com" ->
                 params.firstOrNull { it.name.equals("u", ignoreCase = true) }?.value
 
-            (host == "google.com" || host.startsWith("google.")) && path == "/url" ->
+            (host == "google.com" || host.matches(Regex("^google\\.[a-z]{2,3}(\\.[a-z]{2})?$"))) && path == "/url" ->
                 params.firstOrNull {
                     it.name.equals("q", ignoreCase = true) || it.name.equals("url", ignoreCase = true)
                 }?.value
 
-            host.endsWith("safelinks.protection.outlook.com") ->
+            host == "safelinks.protection.outlook.com" || host.endsWith(".safelinks.protection.outlook.com") ->
                 params.firstOrNull { it.name.equals("url", ignoreCase = true) }?.value
 
             host == "urldefense.proofpoint.com" && path.startsWith("/v2/url") -> {
@@ -306,33 +314,87 @@ object LinkOptimizer {
         return decodeSafe(replaced)
     }
 
+    fun hasSensitiveQueryParams(url: String): Boolean {
+        val params = parseQueryParams(url)
+        if (params.isEmpty()) return false
+        return params.any { p ->
+            val n = p.name.lowercase(Locale.US)
+            n.contains("token") || n.contains("secret") || n.contains("password") ||
+                n.contains("passwd") || n.contains("session") || n.contains("apikey") ||
+                n.contains("api_key") || n.contains("signature") || n.contains("credential") ||
+                n == "key" || n == "code" || n == "sig" ||
+                n == "auth" || n == "state" || n == "jwt"
+        }
+    }
+
     fun isPrivateOrLocalHost(host: String): Boolean {
         val h = host.trim().lowercase(Locale.US).trimEnd('.')
         if (h.isEmpty()) return true
         if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") ||
             h.endsWith(".lan") || h.endsWith(".home") || h.endsWith(".internal")
         ) return true
-        if (h == "::1" || h == "[::1]") return true
-        if (h.startsWith("[")) {
-            val inner = h.removePrefix("[").removeSuffix("]")
-            if (inner == "::1" || inner.startsWith("fe80:") || inner.startsWith("fc") || inner.startsWith("fd")) return true
+        val inner = h.removePrefix("[").removeSuffix("]")
+        if (inner == "::1" || inner == "::" || inner.startsWith("fe80:") || inner.startsWith("fc") || inner.startsWith("fd")) return true
+        // IPv4-mapped IPv6 e.g. ::ffff:127.0.0.1
+        if (inner.startsWith("::ffff:")) {
+            return isPrivateOrLocalHost(inner.removePrefix("::ffff:"))
         }
-        val m = ipv4Regex.matchEntire(h) ?: return false
+        // Decimal/octal/hex integer IP literal (e.g. 2130706433 or 0x7f000001)
+        if (inner.all { it.isDigit() } || (inner.startsWith("0x") && inner.drop(2).all { it in '0'..'9' || it in 'a'..'f' })) {
+            return true
+        }
+        val m = ipv4Regex.matchEntire(inner) ?: return false
         val a = m.groupValues[1].toIntOrNull() ?: return false
         val b = m.groupValues[2].toIntOrNull() ?: return false
         val c = m.groupValues[3].toIntOrNull() ?: return false
         val d = m.groupValues[4].toIntOrNull() ?: return false
-        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return true
         return a == 127 ||
             a == 10 ||
             a == 0 ||
+            (a == 100 && b in 64..127) || // CGNAT 100.64.0.0/10
             (a == 192 && b == 168) ||
             (a == 172 && b in 16..31) ||
             (a == 169 && b == 254)
     }
 
+    /** Resolves ALL DNS addresses for [host] and returns true (fail-closed) if ANY is private/local/CGNAT/ULA. */
+    fun isPrivateOrLocalAddress(host: String): Boolean {
+        if (isPrivateOrLocalHost(host)) return true
+        val clean = host.trim().removePrefix("[").removeSuffix("]")
+        return try {
+            val addrs = java.net.InetAddress.getAllByName(clean)
+            if (addrs.isEmpty()) return true
+            addrs.any { addr ->
+                if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                    addr.isSiteLocalAddress || addr.isMulticastAddress
+                ) return@any true
+                val b = addr.address
+                if (b.size == 4) {
+                    val b0 = b[0].toInt() and 0xFF
+                    val b1 = b[1].toInt() and 0xFF
+                    b0 == 0 || b0 == 10 || b0 == 127 ||
+                        (b0 == 100 && b1 in 64..127) ||
+                        (b0 == 169 && b1 == 254) ||
+                        (b0 == 172 && b1 in 16..31) ||
+                        (b0 == 192 && b1 == 168) ||
+                        b0 >= 224
+                } else if (b.size == 16) {
+                    val b0 = b[0].toInt() and 0xFF
+                    (b0 and 0xFE) == 0xFC // IPv6 ULA fc00::/7
+                } else {
+                    false
+                }
+            }
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
     /** Default 1.5s HEAD HTTPS prober. Returns true only when HTTPS responds with a valid HTTP status (100..499). */
     suspend fun defaultHttpsProbe(httpsUrl: String): Boolean = withContext(Dispatchers.IO) {
+        val parsed = parseUrl(httpsUrl) ?: return@withContext false
+        if (isPrivateOrLocalAddress(parsed.host)) return@withContext false
         withTimeoutOrNull(1500L) {
             var con: HttpURLConnection? = null
             try {

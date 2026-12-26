@@ -383,7 +383,11 @@ class NetworkDiagnosticActivity : Activity() {
         chipsRow.addView(dpiPresetBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         chipsRow.addView(splitModeBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         chipsRow.addView(splitAppsBtn)
-        c.addView(chipsRow)
+        val chipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipsRow)
+        }
+        c.addView(chipsScroll, LinearLayout.LayoutParams(-1, -2))
 
         val (pushRow, pushSwitch) = toggleRow(R.string.wf_exclude_push) {
             updateConfig(currentConfig.copy(excludePushApps = it))
@@ -427,6 +431,8 @@ class NetworkDiagnosticActivity : Activity() {
             liveApplyJob?.cancel()
             liveApplyJob = scope.launch {
                 delay(LIVE_APPLY_DEBOUNCE_MS)
+                val nowState = WifiFixRuntimeState.status.value
+                if (nowState != BypassState.RUNNING && nowState != BypassState.STARTING) return@launch
                 bypassController.reload().onFailure {
                     Toast.makeText(this@NetworkDiagnosticActivity, it.message ?: "Failed", Toast.LENGTH_SHORT).show()
                 }
@@ -597,49 +603,52 @@ class NetworkDiagnosticActivity : Activity() {
         val autoDnsSnapshot = WifiFixPrefs.loadAutoDns(this)?.preset
 
         verifyJob = scope.launch {
-            val results = withContext(Dispatchers.IO) {
-                val proxyDeferred = async {
-                    withTimeoutOrNull(2200L) { probeSocksProxy() } ?: (false to 0L)
+            try {
+                val results = withContext(Dispatchers.IO) {
+                    val proxyDeferred = async {
+                        withTimeoutOrNull(2500L) { probeSocksProxy() } ?: (false to 0L)
+                    }
+                    val dnsDeferred = async {
+                        withTimeoutOrNull(2500L) { probeActiveDns(cfgSnapshot, autoDnsSnapshot) }
+                            ?: (false to getString(R.string.wf_verify_dns_fail))
+                    }
+                    val quicCount = bypassController.getQuicBlockedCount()
+                    Triple(proxyDeferred.await(), dnsDeferred.await(), quicCount)
                 }
-                val dnsDeferred = async {
-                    withTimeoutOrNull(2200L) { probeActiveDns(cfgSnapshot, autoDnsSnapshot) } ?: (false to getString(R.string.wf_verify_dns_fail))
-                }
-                val quicCount = bypassController.getQuicBlockedCount()
-                Triple(proxyDeferred.await(), dnsDeferred.await(), quicCount)
+
+                if (!isActive || WifiFixRuntimeState.status.value != BypassState.RUNNING) return@launch
+
+                val (proxyOk, proxyMs) = results.first
+                val (dnsOk, dnsText) = results.second
+                val quicCount = results.third
+
+                verifyPillsRow.removeAllViews()
+                verifyPillsRow.addView(
+                    verifyPill(
+                        text = if (proxyOk) getString(R.string.wf_verify_proxy_ok, proxyMs) else getString(R.string.wf_verify_proxy_fail),
+                        ok = proxyOk,
+                    )
+                )
+                verifyPillsRow.addView(
+                    verifyPill(
+                        text = dnsText,
+                        ok = dnsOk,
+                    )
+                )
+                verifyPillsRow.addView(
+                    verifyPill(
+                        text = if (cfgSnapshot.blockQuic) {
+                            getString(R.string.wf_verify_quic_on, quicCount)
+                        } else {
+                            getString(R.string.wf_verify_quic_off, quicCount)
+                        },
+                        ok = cfgSnapshot.blockQuic,
+                    )
+                )
+            } finally {
+                verifyShieldBtn.isEnabled = true
+                verifyShieldBtn.text = getString(R.string.wf_verify_btn)
             }
-
-            if (!isActive || WifiFixRuntimeState.status.value != BypassState.RUNNING) return@launch
-
-            val (proxyOk, proxyMs) = results.first
-            val (dnsOk, dnsText) = results.second
-            val quicCount = results.third
-
-            verifyPillsRow.removeAllViews()
-            verifyPillsRow.addView(
-                verifyPill(
-                    text = if (proxyOk) getString(R.string.wf_verify_proxy_ok, proxyMs) else getString(R.string.wf_verify_proxy_fail),
-                    ok = proxyOk,
-                )
-            )
-            verifyPillsRow.addView(
-                verifyPill(
-                    text = dnsText,
-                    ok = dnsOk,
-                )
-            )
-            verifyPillsRow.addView(
-                verifyPill(
-                    text = if (cfgSnapshot.blockQuic) {
-                        getString(R.string.wf_verify_quic_on, quicCount)
-                    } else {
-                        getString(R.string.wf_verify_quic_off, quicCount)
-                    },
-                    ok = cfgSnapshot.blockQuic,
-                )
-            )
-
-            verifyShieldBtn.isEnabled = true
-            verifyShieldBtn.text = getString(R.string.wf_verify_btn)
         }
     }
 
@@ -679,13 +688,19 @@ class NetworkDiagnosticActivity : Activity() {
         val resolved = DnsPreset.resolve(cfg.dnsPreset, cachedAuto)
         val serverIp = resolved.v4.firstOrNull() ?: return false to getString(R.string.wf_verify_dns_fail)
         return try {
-            val respOk = sendDnsUdpQuery(serverIp, "example.com") { buf, len ->
+            // Query configured DNS server over TCP/53 through the live local SOCKS5 proxy
+            // (falling back to UDP/53 only if TCP/53 is refused) so we verify the actual Shield path.
+            val respOk = sendDnsTcpOverSocks(serverIp, "example.com") { buf, len ->
+                len >= 12 && ((buf[3].toInt() and 0x0F) == 0)
+            } || sendDnsUdpQuery(serverIp, "example.com") { buf, len ->
                 len >= 12 && ((buf[3].toInt() and 0x0F) == 0)
             }
             if (!respOk) return false to getString(R.string.wf_verify_dns_fail)
 
             if (resolved == DnsPreset.ADGUARD_ADBLOCK) {
-                val adBlocked = sendDnsUdpQuery(serverIp, "doubleclick.net") { buf, len ->
+                val adBlocked = sendDnsTcpOverSocks(serverIp, "doubleclick.net") { buf, len ->
+                    NetShieldTunnelConfig.isAdBlockDnsResponse(buf, len)
+                } || sendDnsUdpQuery(serverIp, "doubleclick.net") { buf, len ->
                     NetShieldTunnelConfig.isAdBlockDnsResponse(buf, len)
                 }
                 if (adBlocked) {
@@ -696,6 +711,42 @@ class NetworkDiagnosticActivity : Activity() {
         } catch (_: Throwable) {
             false to getString(R.string.wf_verify_dns_fail)
         }
+    }
+
+    private fun sendDnsTcpOverSocks(
+        serverIp: String,
+        domain: String,
+        predicate: (ByteArray, Int) -> Boolean,
+    ): Boolean = try {
+        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress(NetShieldTunnelConfig.SOCKS_HOST, NetShieldTunnelConfig.SOCKS_PORT))
+        java.net.Socket(proxy).use { sock ->
+            sock.soTimeout = 2000
+            sock.connect(InetSocketAddress(serverIp, 53), 2000)
+            val labels = domain.split('.').filter { it.isNotEmpty() }
+            val qnameLen = labels.sumOf { 1 + it.length } + 1
+            val dnsBuf = java.nio.ByteBuffer.allocate(12 + qnameLen + 4)
+            dnsBuf.putShort((java.security.SecureRandom().nextInt() and 0xFFFF).toShort())
+            dnsBuf.putShort(0x0100.toShort())
+            dnsBuf.putShort(1); dnsBuf.putShort(0); dnsBuf.putShort(0); dnsBuf.putShort(0)
+            for (l in labels) {
+                val b = l.toByteArray(Charsets.US_ASCII)
+                dnsBuf.put(b.size.toByte()); dnsBuf.put(b)
+            }
+            dnsBuf.put(0); dnsBuf.putShort(1); dnsBuf.putShort(1)
+            val payload = dnsBuf.array()
+            val out = java.io.DataOutputStream(sock.getOutputStream())
+            out.writeShort(payload.size)
+            out.write(payload)
+            out.flush()
+            val inp = java.io.DataInputStream(sock.getInputStream())
+            val respLen = inp.readUnsignedShort()
+            if (respLen < 12 || respLen > 4096) return false
+            val resp = ByteArray(respLen)
+            inp.readFully(resp)
+            predicate(resp, respLen)
+        }
+    } catch (_: Throwable) {
+        false
     }
 
     private fun sendDnsUdpQuery(
@@ -752,6 +803,8 @@ class NetworkDiagnosticActivity : Activity() {
     }
 
     private fun stopVpn() {
+        liveApplyJob?.cancel()
+        liveApplyJob = null
         scope.launch { bypassController.stop() }
     }
 
@@ -787,9 +840,12 @@ class NetworkDiagnosticActivity : Activity() {
         return getString(R.string.wf_dns_auto, dnsPresetName(r.preset), r.latencyMs.coerceAtLeast(0))
     }
 
+    private var retestDnsJob: Job? = null
+
     private fun retestDns() {
+        retestDnsJob?.cancel()
         dnsModeBtn.text = getString(R.string.wf_dns_auto_pending)
-        scope.launch {
+        retestDnsJob = scope.launch {
             val r = engine.benchmarkFastestDns()
             WifiFixPrefs.saveAutoDns(this@NetworkDiagnosticActivity, r)
             syncShieldConfigUi()
@@ -828,32 +884,65 @@ class NetworkDiagnosticActivity : Activity() {
     }
 
     private fun showSplitAppsDialog() {
-        val pm = packageManager
-        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(launchIntent, PackageManager.MATCH_ALL)
-            .mapNotNull { it.activityInfo?.applicationInfo }
-            .distinctBy { it.packageName }
-            .filter { it.packageName != packageName }
-            .map { it.packageName to it.loadLabel(pm).toString() }
-            .sortedBy { it.second.lowercase() }
-
         val selected = currentConfig.selectedPackages.toMutableSet()
-        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        for ((pkg, name) in apps) {
-            val cb = CheckBox(this).apply {
-                text = name
-                typeface = sahlFont()
-                setTextColor(getColor(R.color.text))
-                isChecked = selected.contains(pkg)
-                setOnCheckedChangeListener { _, isChecked ->
-                    if (isChecked) selected.add(pkg) else selected.remove(pkg)
-                }
-            }
-            listBox.addView(cb)
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val searchEt = EditText(this).apply {
+            hint = getString(R.string.search_tools)
+            typeface = sahlFont()
+            isSingleLine = true
+            textSize = 14f
         }
-        sahlDialog(
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listBox.addView(label("…", 14f, R.color.sub).apply { setPadding(dp(4), dp(8), dp(4), dp(8)) })
+        container.addView(searchEt, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        container.addView(listBox, LinearLayout.LayoutParams(-1, -2))
+
+        var allApps: List<Pair<String, String>> = emptyList()
+        fun render(q: String) {
+            listBox.removeAllViews()
+            val query = q.trim().lowercase()
+            val filtered = if (query.isEmpty()) allApps else allApps.filter {
+                it.second.lowercase().contains(query) || it.first.lowercase().contains(query)
+            }
+            for ((pkg, name) in filtered) {
+                val cb = CheckBox(this).apply {
+                    text = name
+                    typeface = sahlFont()
+                    setTextColor(getColor(R.color.text))
+                    isChecked = selected.contains(pkg)
+                    setOnCheckedChangeListener { _, isChecked ->
+                        if (isChecked) selected.add(pkg) else selected.remove(pkg)
+                    }
+                }
+                listBox.addView(cb)
+            }
+        }
+        searchEt.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { render(s?.toString().orEmpty()) }
+        })
+
+        val loadJob = scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val pm = packageManager
+                val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                pm.queryIntentActivities(launchIntent, PackageManager.MATCH_ALL)
+                    .mapNotNull { it.activityInfo?.applicationInfo }
+                    .distinctBy { it.packageName }
+                    .filter { it.packageName != packageName }
+                    .map { it.packageName to it.loadLabel(pm).toString() }
+                    .sortedBy { it.second.lowercase() }
+            }
+            if (!isFinishing && !isDestroyed) {
+                allApps = loaded
+                render(searchEt.text?.toString().orEmpty())
+            }
+        }
+
+        val dlg = sahlDialog(
             getString(R.string.wf_pick_apps),
-            listBox,
+            container,
             getString(android.R.string.cancel) to { d -> d.dismiss() },
             getString(R.string.wf_save) to { d ->
                 updateConfig(
@@ -865,6 +954,7 @@ class NetworkDiagnosticActivity : Activity() {
                 d.dismiss()
             },
         )
+        dlg.setOnDismissListener { loadJob.cancel() }
     }
 
     private fun showTrustedWifiDialog() {

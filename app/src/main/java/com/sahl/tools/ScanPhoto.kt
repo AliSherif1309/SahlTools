@@ -45,22 +45,56 @@ class ScanActivity : Activity() {
         col.addView(label(getString(R.string.scan_failed) + "\n" + e, 14f, R.color.sub))
     }
 
+    private fun parseWifiQr(raw: String): Pair<String, String?>? {
+        if (!raw.startsWith("WIFI:", ignoreCase = true)) return null
+        fun field(tag: String): String? {
+            val m = Regex("(?:^|[;:])" + tag + ":((?:\\\\.|[^;])*)").find(raw.substring(5)) ?: return null
+            return m.groupValues[1].replace("\\;", ";").replace("\\:", ":").replace("\\,", ",").replace("\\\\", "\\")
+        }
+        val ssid = field("S")?.takeIf { it.isNotBlank() } ?: return null
+        val pass = field("P")?.takeIf { it.isNotEmpty() }
+        return ssid to pass
+    }
+
     @Deprecated("Activity result API")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val r = IntentIntegrator.parseActivityResult(req, res, data)
         val text = r?.contents
-        col.removeAllViews()
-        col.addView(label(getString(R.string.scan_t), 26f, R.color.emerald, true).apply { setPadding(0, 0, 0, dp(12)) })
+        while (col.childCount > 1) col.removeViewAt(1)
         if (text == null) { finish(); return }
+        val wifi = parseWifiQr(text)
+        val isMap = MapLinkConverter.isMapUrl(text)
         val links = LinkCleaner.findAll(text)
         col.addSpaced(card().apply {
             addView(label(r.formatName ?: "", 13f, R.color.sub))
-            addView(label(text, 18f).apply { setTextIsSelectable(true) })
-            addView(row(sahlButton(getString(R.string.copy)) { copy(text) },
-                sahlButton(getString(R.string.share)) { shareText(text) },
-                if (links.isNotEmpty()) sahlButton(getString(R.string.check_link)) {
-                    startActivity(Intent(this@ScanActivity, LinkActivity::class.java).putExtra(Intent.EXTRA_TEXT, text))
-                } else sahlButton(getString(R.string.open)) { openLink(text) }))
+            if (wifi != null) {
+                addView(label("📶  ${wifi.first}", 19f, R.color.emerald, true))
+                wifi.second?.let { pw ->
+                    addView(label(pw, 16f, R.color.text).apply { setTextIsSelectable(true); setPadding(0, dp(4), 0, dp(6)) })
+                }
+                addView(actions(
+                    *(if (wifi.second != null) arrayOf(sahlButton(getString(R.string.copy)) { copySensitive(wifi.second!!) })
+                      else arrayOf(sahlButton(getString(R.string.copy)) { copy(wifi.first) })),
+                    sahlButton(getString(R.string.share)) { shareText(text) }
+                ))
+            } else {
+                addView(label(text, 18f).apply { setTextIsSelectable(true) })
+                val btns = ArrayList<android.view.View>()
+                btns.add(sahlButton(getString(R.string.copy)) { copy(text) })
+                btns.add(sahlButton(getString(R.string.share)) { shareText(text) })
+                if (isMap) {
+                    btns.add(sahlButton(getString(R.string.map_open_converter), SahlButtonStyle.PRIMARY) {
+                        startActivity(Intent(this@ScanActivity, MapLinkActivity::class.java).putExtra("url", text))
+                    })
+                } else if (links.isNotEmpty()) {
+                    btns.add(sahlButton(getString(R.string.check_link), SahlButtonStyle.PRIMARY) {
+                        startActivity(Intent(this@ScanActivity, LinkPopupActivity::class.java).putExtra("url", links.first()))
+                    })
+                } else {
+                    btns.add(sahlButton(getString(R.string.open)) { openLink(text) })
+                }
+                addView(actions(*btns.toTypedArray()))
+            }
         })
         col.addView(sahlButton(getString(R.string.scan_again)) { scan() })
     }
@@ -103,8 +137,9 @@ class PhotoActivity : Activity() {
             for (u in uris) try {
                 val found = describe(u)
                 clean(u)?.let { out.add(it); reports.add(name(u) to found) }
-            } catch (_: Exception) { }
+            } catch (_: Throwable) { }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 status.text = getString(R.string.photo_done, out.size)
                 for ((n, found) in reports) col.addSpaced(card().apply {
                     addView(label(n, 15f, R.color.text, true))
@@ -154,24 +189,69 @@ class PhotoActivity : Activity() {
         return lines
     }
 
-    /** Re-draws the photo upright and saves a fresh JPEG — the hidden details are left behind. */
+    /** Re-draws the photo upright (with safe OOM downsampling & full 8-orientation EXIF support) and saves a clean JPEG. */
     private fun clean(src: Uri): Uri? {
-        val rotation = contentResolver.openInputStream(src)?.use {
-            when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90f; ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270f; else -> 0f
+        val orientation = try {
+            contentResolver.openInputStream(src)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Throwable) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+
+        // Probe bounds first so 50–200MP camera images never OOM-crash the process
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(src)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        val maxDim = 4096
+        while ((bounds.outWidth / sample) > maxDim || (bounds.outHeight / sample) > maxDim) {
+            sample *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        var bmp = contentResolver.openInputStream(src)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) } ?: return null
+
+        val matrix = Matrix().apply {
+            when (orientation) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> { postRotate(90f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> { postRotate(270f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
             }
-        } ?: 0f
-        var bmp = contentResolver.openInputStream(src)?.use { BitmapFactory.decodeStream(it) } ?: return null
-        if (rotation != 0f) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation) }, true)
+        }
+        if (!matrix.isIdentity) {
+            val transformed = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            if (transformed !== bmp) {
+                bmp.recycle()
+                bmp = transformed
+            }
+        }
+
         val v = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "Sahl_" + System.currentTimeMillis() + ".jpg")
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Sahl Clean")
         }
-        val dst = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return null
-        contentResolver.openOutputStream(dst)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-        bmp.recycle()
-        return dst
+        val dst = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)
+        if (dst == null) {
+            bmp.recycle()
+            return null
+        }
+        var ok = false
+        try {
+            val out = contentResolver.openOutputStream(dst)
+            if (out != null) {
+                out.use { ok = bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            }
+        } finally {
+            bmp.recycle()
+            if (!ok) {
+                try { contentResolver.delete(dst, null, null) } catch (_: Throwable) {}
+            }
+        }
+        return if (ok) dst else null
     }
 }

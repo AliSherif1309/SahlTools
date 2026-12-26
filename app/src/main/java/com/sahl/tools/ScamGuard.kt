@@ -68,15 +68,20 @@ class MessageScamScorer {
     private val lureActionRegex = Regex(
         """(تحديث\s*البيانات|تاكيد\s*البيانات|تتبع\s*وتحديث|دفع\s*رسوم|رسوم\s*جمركيه|تحرير\s*الشحنه|استئناف\s*عمليه\s*الشحن|عبر\s*الرابط|update\s*your\s*(details|address)|customs\s*fee|pay\s*fee)"""
     )
-    private val phonePrefixRegex = Regex("""^\+(\d{1,3})""")
+    private val bidiStripRegex = Regex("[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]")
+    private val intlPhoneRegex = Regex("""^\+(\d{7,15})$""")
 
-    fun evaluate(msg: MessageInput): ScamAssessment {
+    private fun cleanPhone(raw: String): String =
+        ArabicTextNormalizer.normalize(bidiStripRegex.replace(raw, ""))
+            .filter { it.isDigit() || it == '+' }
+
+    fun evaluate(msg: MessageInput, blocklistHit: Boolean = false): ScamAssessment {
         if (msg.isKnownContact) {
             return ScamAssessment(0, RiskLevel.SAFE, emptyList())
         }
 
         val normalizedBody = ArabicTextNormalizer.normalize(msg.body)
-        val normalizedSender = ArabicTextNormalizer.normalize(msg.senderTitle)
+        val normalizedSender = ArabicTextNormalizer.normalize(bidiStripRegex.replace(msg.senderTitle, ""))
         val reasons = mutableListOf<RiskSignal>()
 
         val claimedEntity = EntityRegistry.entities.firstOrNull { entity ->
@@ -96,16 +101,44 @@ class MessageScamScorer {
                 )
             }
 
-            val phoneToCheck = msg.senderPhone ?: msg.senderTitle
-            val prefixMatch = phonePrefixRegex.find(phoneToCheck.replace(" ", ""))
+            val phoneToCheck = cleanPhone(msg.senderPhone ?: msg.senderTitle)
             val expectedCc = claimedEntity.expectedCountryCode
-            if (expectedCc != null && prefixMatch != null && "+${prefixMatch.groupValues[1]}" != expectedCc) {
+            if (expectedCc != null && intlPhoneRegex.matches(phoneToCheck) && !phoneToCheck.startsWith(expectedCc)) {
                 reasons += RiskSignal(
                     "FOREIGN_NUMBER_LOCAL_ENTITY", 40,
-                    "Foreign number (+${prefixMatch.groupValues[1]}) impersonating local entity",
-                    "رقم دولي (+${prefixMatch.groupValues[1]}) ينتحل جهة محلية"
+                    "Foreign number ($phoneToCheck) impersonating local entity",
+                    "رقم دولي ($phoneToCheck) ينتحل جهة محلية"
                 )
             }
+        }
+
+        // Fuse embedded URL deception inspection into message scoring
+        val embeddedUrls = LinkCleaner.findAll(msg.body)
+        var addedPhishLink = false
+        for (u in embeddedUrls) {
+            val rep = OfflineDeceptionDetector.analyze(u)
+            if (!addedPhishLink && (rep.impersonatedBrand != null || rep.hasPunycodeOrHomograph || rep.hasUserInfoSpoof || rep.hasInvisibleChars)) {
+                addedPhishLink = true
+                reasons += RiskSignal(
+                    "DECEPTIVE_LINK", 55,
+                    "Contains deceptive or spoofed link (${rep.host})",
+                    "يحتوي على رابط مخادع أو منتحل (${rep.host})"
+                )
+            } else if (!addedPhishLink && (rep.isRiskyTld || rep.isExecutableDownload)) {
+                addedPhishLink = true
+                reasons += RiskSignal(
+                    "SUSPICIOUS_LINK", 30,
+                    "Contains suspicious link (${rep.host})",
+                    "يحتوي على رابط مشبوه (${rep.host})"
+                )
+            }
+        }
+        if (blocklistHit) {
+            reasons += RiskSignal(
+                "BLOCKLISTED_LINK", 70,
+                "Contains a known phishing or scam domain",
+                "يحتوي على رابط لموقع احتيال معروف"
+            )
         }
 
         if (maskedTrackingRegex.containsMatchIn(msg.body)) {
@@ -201,16 +234,30 @@ object ScamGuard {
             dedup[key] = now
         }
 
-        val known = if (title.any { it.isDigit() }) CallGuard.inContacts(c, title) else false
+        val cleanTitle = title.replace(Regex("[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]"), "").trim()
+        val looksLikePhone = cleanTitle.any { it.isDigit() }
+        val known = if (looksLikePhone) {
+            CallGuard.inContacts(c, cleanTitle)
+        } else {
+            CallGuard.inContactsByName(c, cleanTitle)
+        }
         val hasAction = n.actions?.isNotEmpty() == true
+        val embeddedUrls = LinkCleaner.findAll(body)
+        val blocklistHit = embeddedUrls.any { u ->
+            val rep = OfflineDeceptionDetector.analyze(u)
+            OpenPhishStore.isListedOffline(c, u) ||
+                HashBlocklistStore.contains(c, rep.host) ||
+                HashBlocklistStore.contains(c, rep.registrableDomain)
+        }
         val assessment = scorer.evaluate(
             MessageInput(
-                senderTitle = title,
-                senderPhone = title.takeIf { it.startsWith("+") },
+                senderTitle = cleanTitle,
+                senderPhone = cleanTitle.takeIf { it.startsWith("+") },
                 isKnownContact = known,
                 body = body,
                 hasActionButton = hasAction
-            )
+            ),
+            blocklistHit = blocklistHit
         )
 
         val shouldAlert = assessment.level == RiskLevel.HIGH_RISK ||
@@ -342,6 +389,7 @@ class ScamGuardActivity : Activity() {
                 Thread {
                     val count = ThreatFeedSync.sync(this@ScamGuardActivity, manual = true)
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         syncBtn.isEnabled = true
                         Toast.makeText(this@ScamGuardActivity, getString(R.string.sg_feeds_done, count), Toast.LENGTH_SHORT).show()
                         draw()
@@ -399,9 +447,9 @@ class ScamGuardActivity : Activity() {
                 )
                 outView.visibility = View.VISIBLE
                 val lvl = when (res.level) {
-                    RiskLevel.HIGH_RISK -> "⛔ HIGH RISK"
-                    RiskLevel.CAUTION -> "⚠ CAUTION"
-                    else -> "✓ SAFE"
+                    RiskLevel.HIGH_RISK -> "⛔ " + getString(R.string.sl_pill_danger)
+                    RiskLevel.CAUTION -> "⚠ " + getString(R.string.sl_pill_caution)
+                    else -> "✓ " + getString(R.string.sl_pill_secure)
                 }
                 val reasons = res.reasons.joinToString("\n• ") { it.title(this@ScamGuardActivity) }
                 outView.text = "$lvl (${res.score}/100)" + if (reasons.isNotEmpty()) "\n• $reasons" else ""

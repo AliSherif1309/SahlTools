@@ -44,10 +44,13 @@
 
 #define RFD_COUNT 2
 
-int server_fd, res_fds[RFD_COUNT];
+int server_fd = -1, res_fds[RFD_COUNT];
+extern int sahl_proxy_should_stop(void);
 
 static void on_cancel(int sig) {
-    shutdown(server_fd, SHUT_RDWR);
+    (void)sig;
+    int fd = server_fd;
+    if (fd >= 0) shutdown(fd, SHUT_RDWR);
 }
 
 static int accept_close(int fd)
@@ -1079,13 +1082,20 @@ int on_ignore(struct poolhd *pool, struct eval *val, int etype)
 int start_event_loop(int srvfd)
 {
     server_fd = srvfd;
+    if (sahl_proxy_should_stop()) {
+        server_fd = -1;
+        close(srvfd);
+        return 0;
+    }
     
     struct poolhd *pool = init_pool(params.max_open * 2 + 1);
     if (!pool) {
+        server_fd = -1;
         close(srvfd);
         return -1;
     }
     if (!add_event(pool, &on_accept, srvfd, POLLIN)) {
+        server_fd = -1;
         destroy_pool(pool);
         close(srvfd);
         return -1;
@@ -1093,6 +1103,7 @@ int start_event_loop(int srvfd)
     loop_event(pool);
     
     LOG(LOG_S, "exit\n");
+    server_fd = -1;
     destroy_pool(pool);
     return 0;
 }

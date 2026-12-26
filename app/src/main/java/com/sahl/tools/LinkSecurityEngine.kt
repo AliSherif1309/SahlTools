@@ -120,9 +120,10 @@ object OfflineDeceptionDetector {
 
     val commonShorteners = setOf(
         "bit.ly", "tinyurl.com", "t.co", "lnkd.in", "rb.gy", "cutt.ly",
-        "is.gd", "ow.ly", "shorturl.at", "goo.gl", "amzn.to", "t.ly",
+        "is.gd", "ow.ly", "shorturl.at", "goo.gl", "amzn.to", "amzn.eu", "t.ly",
         "buff.ly", "rebrand.ly", "s.id", "dlvr.it", "tiny.cc", "v.gd",
-        "bit.do", "clck.ru"
+        "bit.do", "clck.ru", "aka.ms", "g.co", "x.co", "vk.cc",
+        "share.google", "maps.app.goo.gl"
     )
 
     private val executableExts = mapOf(
@@ -152,16 +153,25 @@ object OfflineDeceptionDetector {
 
     private val ipv4Regex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
     private val secondLevelCc = setOf("co", "com", "org", "net", "gov", "edu", "ac", "mil")
+    private val multiTenantSuffixes = setOf(
+        "pages.dev", "workers.dev", "firebaseapp.com", "web.app", "github.io",
+        "gitlab.io", "netlify.app", "vercel.app", "herokuapp.com", "appspot.com",
+        "azurewebsites.net", "s3.amazonaws.com", "blogspot.com", "wordpress.com",
+        "trycloudflare.com", "ngrok-free.app"
+    )
 
     fun extractRegistrableDomain(rawHost: String): String {
         val host = rawHost.trim().lowercase(Locale.US).trimEnd('.').removePrefix("www.")
         if (host.isEmpty() || isRawIp(host)) return host
         val parts = host.split('.').filter { it.isNotEmpty() }
         if (parts.size <= 2) return host
-        return if (parts.last().length == 2 && parts[parts.size - 2] in secondLevelCc && parts.size >= 3) {
-            parts.takeLast(3).joinToString(".")
-        } else {
-            parts.takeLast(2).joinToString(".")
+        val lastTwo = parts.takeLast(2).joinToString(".")
+        val lastThree = parts.takeLast(3).joinToString(".")
+        return when {
+            lastThree in multiTenantSuffixes && parts.size >= 4 -> parts.takeLast(4).joinToString(".")
+            lastTwo in multiTenantSuffixes && parts.size >= 3 -> lastThree
+            parts.last().length == 2 && parts[parts.size - 2] in secondLevelCc && parts.size >= 3 -> lastThree
+            else -> lastTwo
         }
     }
 
@@ -456,7 +466,7 @@ object DualDohClient {
             }
             val quad9Def = async {
                 withTimeoutOrNull(2300L) {
-                    val u = "https://dns.quad9.net:5053/dns-query?name=$encoded&type=A"
+                    val u = "https://dns.quad9.net/dns-query?name=$encoded&type=A"
                     (if (fetcher != null) fetcher(u) else defaultDohFetch(u))?.let(::parseDnsJson)
                 }
             }
@@ -655,6 +665,7 @@ object RedirectUnwrapper {
             val nextUrl = runCatching { URL(URL(current), loc).toString() }.getOrNull() ?: break
             val nextParsed = LinkOptimizer.parseUrl(nextUrl) ?: break
             if (nextParsed.scheme != "http" && nextParsed.scheme != "https") break
+            if (LinkOptimizer.isPrivateOrLocalHost(nextParsed.host)) break
             if (nextUrl in hops) break
             hops += nextUrl
             current = nextUrl
@@ -706,15 +717,7 @@ object RedirectUnwrapper {
         }
     }
 
-    private fun isPrivateAddress(host: String): Boolean {
-        if (LinkOptimizer.isPrivateOrLocalHost(host)) return true
-        return try {
-            val addr = InetAddress.getByName(host)
-            addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    private fun isPrivateAddress(host: String): Boolean = LinkOptimizer.isPrivateOrLocalAddress(host)
 }
 
 /**
@@ -723,7 +726,7 @@ object RedirectUnwrapper {
 object UnifiedVerdictEngine {
     private val reputableDomains = setOf(
         "google.com", "youtube.com", "github.com", "githubusercontent.com", "microsoft.com",
-        "live.com", "apple.com", "icloud.com", "amazon.com", "amazonaws.com", "cloudflare.com",
+        "live.com", "apple.com", "icloud.com", "amazon.com", "cloudflare.com",
         "wikipedia.org", "mozilla.org", "android.com", "whatsapp.com", "facebook.com",
         "instagram.com", "linkedin.com", "paypal.com", "netflix.com", "qatarairways.com"
     )

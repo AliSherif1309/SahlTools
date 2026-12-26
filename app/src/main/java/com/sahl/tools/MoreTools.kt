@@ -36,10 +36,18 @@ import java.net.URL
 // ───────────────────────── Flashlight ─────────────────────────
 object Torch {
     private var callbackSet = false
+    @Volatile private var cachedFlashId: String? = null
 
     private fun cameraId(c: Context): String? {
-        val cm = c.getSystemService(CameraManager::class.java)
-        return cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+        cachedFlashId?.let { return it }
+        return try {
+            val cm = c.getSystemService(CameraManager::class.java)
+            cm.cameraIdList.firstOrNull {
+                try { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } catch (_: Throwable) { false }
+            }?.also { cachedFlashId = it }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /** Keeps our on/off state right even when the flashlight is switched elsewhere. */
@@ -47,17 +55,21 @@ object Torch {
         if (callbackSet) return
         callbackSet = true
         val app = c.applicationContext
-        app.getSystemService(CameraManager::class.java).registerTorchCallback(object : CameraManager.TorchCallback() {
-            override fun onTorchModeChanged(id: String, enabled: Boolean) {
-                if (id == cameraId(app) && Tools.isOn(app, Tools.FLASH) != enabled) Tools.setOn(app, Tools.FLASH, enabled)
-            }
-        }, Handler(Looper.getMainLooper()))
+        try {
+            app.getSystemService(CameraManager::class.java).registerTorchCallback(object : CameraManager.TorchCallback() {
+                override fun onTorchModeChanged(id: String, enabled: Boolean) {
+                    if (id == cameraId(app) && Tools.isOn(app, Tools.FLASH) != enabled) Tools.setOn(app, Tools.FLASH, enabled)
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (_: Throwable) {
+            callbackSet = false
+        }
     }
 
     fun toggle(c: Context) {
         val id = cameraId(c) ?: return
         val on = !Tools.isOn(c, Tools.FLASH)
-        try { c.getSystemService(CameraManager::class.java).setTorchMode(id, on); Tools.setOn(c, Tools.FLASH, on) } catch (_: Exception) { }
+        try { c.getSystemService(CameraManager::class.java).setTorchMode(id, on); Tools.setOn(c, Tools.FLASH, on) } catch (_: Throwable) { }
     }
 }
 
@@ -80,7 +92,11 @@ object SoundMode {
             AudioManager.RINGER_MODE_VIBRATE -> if (dnd) AudioManager.RINGER_MODE_SILENT else AudioManager.RINGER_MODE_NORMAL
             else -> AudioManager.RINGER_MODE_NORMAL
         }
-        try { am.ringerMode = next } catch (_: SecurityException) { am.ringerMode = AudioManager.RINGER_MODE_NORMAL }
+        try {
+            am.ringerMode = next
+        } catch (_: SecurityException) {
+            try { am.ringerMode = AudioManager.RINGER_MODE_NORMAL } catch (_: SecurityException) {}
+        }
         Tools.setOn(c, Tools.SOUND, am.ringerMode != AudioManager.RINGER_MODE_NORMAL)
     }
 }
@@ -93,34 +109,46 @@ class DimService : Service() {
 
     override fun onBind(i: Intent?): android.os.IBinder? = null
 
-    override fun onCreate() {
-        super.onCreate()
+    private fun ensureOverlay(): Boolean {
+        if (layer != null) return true
         val v = View(this).apply { setBackgroundColor(Color.BLACK) }
         params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT)
-        if (Build.VERSION.SDK_INT >= 28) params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if (Build.VERSION.SDK_INT >= 28) {
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            params.fitInsetsTypes = 0
+        }
         params.alpha = level(this)
-        try {
+        return try {
             getSystemService(WindowManager::class.java).addView(v, params)
             layer = v
-        } catch (e: Exception) {
+            Tools.setOn(this, Tools.DIM, true)
+            true
+        } catch (e: Throwable) {
             Tools.prefs(this).edit().putString("crash", "Dimmer: " + android.util.Log.getStackTraceString(e).take(3000)).apply()
-            stopSelf()
+            Tools.setOn(this, Tools.DIM, false)
+            false
         }
-        Tools.setOn(this, Tools.DIM, true)
     }
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         Tools.foreground(this, Tools.DIM, 14)
         if (i?.action == "stop") { stopSelf(); return START_NOT_STICKY }
-        layer?.let { params.alpha = level(this); getSystemService(WindowManager::class.java).updateViewLayout(it, params) }
+        if (!ensureOverlay()) { stopSelf(); return START_NOT_STICKY }
+        layer?.let {
+            params.alpha = level(this)
+            try { getSystemService(WindowManager::class.java).updateViewLayout(it, params) } catch (_: Throwable) {}
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        layer?.let { getSystemService(WindowManager::class.java).removeView(it) }
+        layer?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Throwable) {} }
+        layer = null
         Tools.setOn(this, Tools.DIM, false)
         super.onDestroy()
     }
@@ -177,35 +205,48 @@ class SaveActivity : Activity() {
         }
     }
 
-    private fun nameOf(u: Uri): String = contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0) else null
+    private fun nameOf(u: Uri): String = try {
+        contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    } catch (_: Throwable) {
+        null
     } ?: ("Sahl_" + System.currentTimeMillis())
 
     @Deprecated("Activity result API")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val target = data?.data
         if (res != RESULT_OK || target == null) { finish(); return }
-        var saved = 0
-        try {
-            if (req == 1) {
-                contentResolver.openOutputStream(target)?.use { out ->
-                    val t = text
-                    if (t != null) out.write(t.toByteArray())
-                    else contentResolver.openInputStream(files[0])?.use { it.copyTo(out) }
+        val app = applicationContext
+        val filesCopy = ArrayList(files)
+        val textCopy = text
+        val cr = app.contentResolver
+        Toast.makeText(app, R.string.working, Toast.LENGTH_SHORT).show()
+        Thread {
+            var saved = 0
+            try {
+                if (req == 1) {
+                    cr.openOutputStream(target)?.use { out ->
+                        if (textCopy != null) out.write(textCopy.toByteArray())
+                        else cr.openInputStream(filesCopy[0])?.use { it.copyTo(out) }
+                    }
+                    saved = 1
+                } else {
+                    val tree = android.provider.DocumentsContract.buildDocumentUriUsingTree(target,
+                        android.provider.DocumentsContract.getTreeDocumentId(target))
+                    for (f in filesCopy) {
+                        val doc = android.provider.DocumentsContract.createDocument(cr, tree,
+                            cr.getType(f) ?: "application/octet-stream", nameOf(f)) ?: continue
+                        cr.openOutputStream(doc)?.use { out -> cr.openInputStream(f)?.use { it.copyTo(out) } }
+                        saved++
+                    }
                 }
-                saved = 1
-            } else {
-                val tree = android.provider.DocumentsContract.buildDocumentUriUsingTree(target,
-                    android.provider.DocumentsContract.getTreeDocumentId(target))
-                for (f in files) {
-                    val doc = android.provider.DocumentsContract.createDocument(contentResolver, tree,
-                        contentResolver.getType(f) ?: "application/octet-stream", nameOf(f)) ?: continue
-                    contentResolver.openOutputStream(doc)?.use { out -> contentResolver.openInputStream(f)?.use { it.copyTo(out) } }
-                    saved++
-                }
+            } catch (_: Throwable) {
             }
-        } catch (_: Exception) { }
-        Toast.makeText(this, getString(R.string.saved_n, saved), Toast.LENGTH_SHORT).show()
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(app, app.getString(R.string.saved_n, saved), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
         finish()
     }
 }
@@ -214,32 +255,47 @@ class SaveActivity : Activity() {
 class WifiActivity : Activity() {
     private val h = Handler(Looper.getMainLooper())
     private lateinit var box: LinearLayout
+    private var permBtn: android.widget.Button? = null
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         val col = sahlScreen(getString(R.string.wifi_t))
         box = card()
         col.addSpaced(box)
-        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
-            col.addView(sahlButton(getString(R.string.wifi_name_perm)) {
-                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 3)
-            })
+        permBtn = sahlButton(getString(R.string.wifi_name_perm)) {
+            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 3)
+        }
+        col.addView(permBtn)
+        syncPermBtn()
     }
 
-    override fun onResume() { super.onResume(); h.post(object : Runnable { override fun run() { draw(); h.postDelayed(this, 2000) } }) }
+    private fun syncPermBtn() {
+        val granted = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        permBtn?.visibility = if (granted) View.GONE else View.VISIBLE
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncPermBtn()
+        h.post(object : Runnable { override fun run() { draw(); h.postDelayed(this, 2000) } })
+    }
     override fun onPause() { h.removeCallbacksAndMessages(null); super.onPause() }
 
     @Suppress("DEPRECATION")
     private fun draw() {
         val wm = applicationContext.getSystemService(WifiManager::class.java)
         val cm = getSystemService(ConnectivityManager::class.java)
-        val info = wm.connectionInfo
-        val lp = cm.getLinkProperties(cm.activeNetwork)
-        val connected = info != null && info.networkId != -1
+        val net = cm.activeNetwork
+        val caps = net?.let { cm.getNetworkCapabilities(it) }
+        val lp = net?.let { cm.getLinkProperties(it) }
+        val info = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps?.transportInfo as? android.net.wifi.WifiInfo else null)
+            ?: wm.connectionInfo
+        val hasWifiTransport = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        val connected = hasWifiTransport || (info != null && info.networkId != -1)
         val rows = ArrayList<Pair<Int, String>>()
-        if (!connected) rows.add(R.string.wifi_status to getString(R.string.wifi_off))
+        if (!connected || info == null) rows.add(R.string.wifi_status to getString(R.string.wifi_off))
         else {
-            val ssid = info.ssid?.trim('"')?.takeUnless { it == "<unknown ssid>" } ?: "—"
+            val ssid = info.ssid?.removeSurrounding("\"")?.takeUnless { it.isBlank() || it.equals("<unknown ssid>", true) } ?: "—"
             val bars = WifiManager.calculateSignalLevel(info.rssi, 5)
             val band = when (info.frequency) { in 2400..2500 -> "2.4 GHz"; in 4900..5900 -> "5 GHz"; in 5925..7125 -> "6 GHz"; else -> "${info.frequency} MHz" }
             rows.add(R.string.wifi_name to ssid)

@@ -64,9 +64,9 @@ object WifiPasswords {
         @Suppress("UNCHECKED_CAST")
         val configs = res.javaClass.getMethod("getList").invoke(res) as List<WifiConfiguration>
         return configs.map { c ->
-            val ssid = c.SSID?.trim('"') ?: "?"
-            val psk = c.preSharedKey?.takeIf { it.isNotEmpty() && it != "*" }?.trim('"')
-            val wep = c.wepKeys?.firstOrNull { !it.isNullOrEmpty() }?.trim('"')
+            val ssid = c.SSID?.removeSurrounding("\"") ?: "?"
+            val psk = c.preSharedKey?.takeIf { it.isNotEmpty() && it != "*" }?.removeSurrounding("\"")
+            val wep = c.wepKeys?.firstOrNull { !it.isNullOrEmpty() }?.removeSurrounding("\"")
             val type = when {
                 psk != null -> "WPA"
                 wep != null -> "WEP"
@@ -80,39 +80,55 @@ object WifiPasswords {
     /** The standard Wi-Fi QR text that every phone camera understands. */
     fun qrText(w: SavedWifi): String {
         fun esc(s: String) = s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace(":", "\\:").replace("\"", "\\\"")
-        val t = if (w.type == "EAP") "WPA" else w.type
+        val t = when {
+            w.type == "EAP" && w.password == null -> "WPA2-EAP"
+            w.type == "EAP" -> "WPA"
+            else -> w.type
+        }
         return "WIFI:T:$t;S:${esc(w.ssid)};" + (if (w.password != null && t != "nopass") "P:${esc(w.password)};" else "") + ";"
     }
 }
 
 class WifiPassActivity : Activity() {
     private lateinit var col: LinearLayout
+    private lateinit var savedHost: LinearLayout
     private lateinit var list: LinearLayout
     private var all: List<SavedWifi> = emptyList()
-    private val listener = Shizuku.OnRequestPermissionResultListener { _, r -> runOnUiThread { if (r == PackageManager.PERMISSION_GRANTED) draw() } }
+    private var loadGen = 0L
+    private var activeQrDialog: android.app.AlertDialog? = null
+    private val listener = Shizuku.OnRequestPermissionResultListener { _, r ->
+        runOnUiThread { if (!isFinishing && !isDestroyed && r == PackageManager.PERMISSION_GRANTED) refreshSavedSection() }
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         col = sahlScreen(getString(R.string.wpass_t))
+        // Manual QR — kept intact across onResume() so typed credentials are never wiped
+        col.addSpaced(manualCard())
+        savedHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(savedHost, LinearLayout.LayoutParams(-1, -2))
         try { Shizuku.addRequestPermissionResultListener(listener) } catch (_: Throwable) { }
     }
 
-    override fun onDestroy() { try { Shizuku.removeRequestPermissionResultListener(listener) } catch (_: Throwable) { }; super.onDestroy() }
-    override fun onResume() { super.onResume(); draw() }
+    override fun onDestroy() {
+        try { activeQrDialog?.dismiss() } catch (_: Throwable) {}
+        activeQrDialog = null
+        try { Shizuku.removeRequestPermissionResultListener(listener) } catch (_: Throwable) { }
+        super.onDestroy()
+    }
+    override fun onResume() { super.onResume(); refreshSavedSection() }
 
-    private fun draw() {
-        while (col.childCount > 1) col.removeViewAt(1)
-        // Manual QR — always available
-        col.addSpaced(manualCard())
+    private fun refreshSavedSection() {
+        savedHost.removeAllViews()
         when (WifiPasswords.state()) {
-            0 -> col.addSpaced(card().apply {
+            0 -> savedHost.addSpaced(card().apply {
                 addView(label(getString(R.string.wpass_need_shizuku), 15f, R.color.sub))
                 addView(sahlButton(getString(R.string.wpass_open_shizuku)) {
                     packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { startActivity(it) }
                         ?: openLink("https://shizuku.rikka.app/download/")
                 })
             })
-            1 -> col.addSpaced(card().apply {
+            1 -> savedHost.addSpaced(card().apply {
                 addView(label(getString(R.string.wpass_allow_shizuku), 15f, R.color.sub))
                 addView(sahlButton(getString(R.string.wpass_allow)) { try { Shizuku.requestPermission(7) } catch (_: Throwable) { } })
             })
@@ -121,6 +137,7 @@ class WifiPassActivity : Activity() {
     }
 
     private fun loadSaved() {
+        val gen = ++loadGen
         val search = EditText(this).apply {
             hint = getString(R.string.wpass_search); typeface = sahlFont(); setTextColor(getColor(R.color.text)); setSingleLine()
             addTextChangedListener(object : TextWatcher {
@@ -129,16 +146,17 @@ class WifiPassActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             })
         }
-        col.addView(label(getString(R.string.wpass_saved), 18f, R.color.emerald, true).apply { setPadding(dp(4), dp(6), 0, dp(4)) })
-        col.addView(search, LinearLayout.LayoutParams(-1, -2))
+        savedHost.addView(label(getString(R.string.wpass_saved), 18f, R.color.emerald, true).apply { setPadding(dp(4), dp(6), 0, dp(4)) })
+        savedHost.addView(search, LinearLayout.LayoutParams(-1, -2))
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(list)
+        savedHost.addView(list)
         list.addView(label(getString(R.string.working), 14f, R.color.sub))
         Thread {
             val r = try { Result.success(WifiPasswords.list()) } catch (e: Throwable) { Result.failure(e) }
             runOnUiThread {
+                if (isFinishing || isDestroyed || loadGen != gen) return@runOnUiThread
                 list.removeAllViews()
-                r.onSuccess { all = it; show("") }
+                r.onSuccess { all = it; show(search.text?.toString().orEmpty()) }
                 r.onFailure { list.addView(label(getString(R.string.wpass_failed) + "\n" + (it.cause ?: it), 13f, R.color.sub)) }
             }
         }.start()
@@ -159,7 +177,7 @@ class WifiPassActivity : Activity() {
         addView(actions(
             sahlButton(getString(R.string.wpass_qr)) { showQr(w) },
             *(if (w.password != null) arrayOf(
-                sahlButton(getString(R.string.copy)) { copy(w.password) },
+                sahlButton(getString(R.string.copy)) { copySensitive(w.password) },
                 sahlButton(getString(R.string.share)) { shareText(getString(R.string.wpass_share_text, w.ssid, w.password)) })
               else emptyArray<android.widget.Button>())))
     }
@@ -190,7 +208,12 @@ class WifiPassActivity : Activity() {
     } catch (_: Exception) { null }
 
     private fun showQr(w: SavedWifi) {
-        val bmp: Bitmap = BarcodeEncoder().encodeBitmap(WifiPasswords.qrText(w), BarcodeFormat.QR_CODE, 720, 720)
+        val bmp: Bitmap = try {
+            BarcodeEncoder().encodeBitmap(WifiPasswords.qrText(w), BarcodeFormat.QR_CODE, 720, 720)
+        } catch (_: Throwable) {
+            Toast.makeText(this, R.string.wpass_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         box.addView(ImageView(this).apply {
             setImageBitmap(bmp); setBackgroundColor(android.graphics.Color.WHITE); setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -201,8 +224,13 @@ class WifiPassActivity : Activity() {
         // Full brightness so the other phone's camera reads it easily
         val old = window.attributes.screenBrightness
         window.attributes = window.attributes.apply { screenBrightness = 1f }
-        sahlDialog(w.ssid, box, getString(android.R.string.ok) to { d: android.app.AlertDialog -> d.dismiss() })
-            .setOnDismissListener { window.attributes = window.attributes.apply { screenBrightness = old } }
+        try { activeQrDialog?.dismiss() } catch (_: Throwable) {}
+        val dlg = sahlDialog(w.ssid, box, getString(android.R.string.ok) to { d: android.app.AlertDialog -> d.dismiss() })
+        activeQrDialog = dlg
+        dlg.setOnDismissListener {
+            if (activeQrDialog === dlg) activeQrDialog = null
+            window.attributes = window.attributes.apply { screenBrightness = old }
+        }
     }
 }
 
@@ -254,8 +282,23 @@ class DeepLinkActivity : Activity() {
     }
 
     private fun parse(text: String): Intent? = try {
-        if (text.startsWith("intent:") || text.contains("#Intent;")) Intent.parseUri(text, Intent.URI_INTENT_SCHEME)
-        else Intent(Intent.ACTION_VIEW, Uri.parse(text))
+        val parsed = if (text.startsWith("intent:") || text.contains("#Intent;")) {
+            Intent.parseUri(text, Intent.URI_INTENT_SCHEME).apply {
+                // Prevent Intent Redirection into internal non-exported components or URI permission grants
+                component = null
+                selector = null
+                flags = flags and (
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    ).inv()
+                if (`package` == packageName) `package` = null
+            }
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(text))
+        }
+        parsed
     } catch (_: Exception) { null }
 
     /** Lists every app that can open this address, then opens the one you tap. */

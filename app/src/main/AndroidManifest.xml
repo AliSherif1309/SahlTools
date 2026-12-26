@@ -206,12 +206,15 @@
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
-        <receiver android:name=".WifiShieldPromptReceiver" android:exported="true">
+        <receiver android:name=".SahlBootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".WifiShieldPromptReceiver" android:exported="false" />
         <activity android:name=".DataActivity" android:exported="false" android:label="@string/data_t" />
         <activity android:name=".LauncherActivity" android:exported="false" android:label="@string/launcher_t" />
         <activity android:name=".ScreenLightActivity" android:exported="false" android:label="@string/light_t"
@@ -262,12 +265,7 @@
         </service>
         <receiver android:name=".UpdateCheckReceiver" android:exported="false" />
         <activity android:name=".FocusActivity" android:exported="false" android:label="@string/fo_t" android:launchMode="singleTop" />
-        <receiver android:name=".FocusAlarm" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
+        <receiver android:name=".FocusAlarm" android:exported="false" />
         <service android:name=".FocusTile" android:exported="true" android:label="@string/fo_t"
             android:icon="@drawable/ic_focus"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
@@ -292,7 +290,7 @@
             <intent-filter><action android:name="android.service.textservice.SpellCheckerService" /></intent-filter>
             <meta-data android:name="android.view.textservice.scs" android:resource="@xml/spellchecker" />
         </service>
-        <activity android:name=".ProofActivity" android:exported="true" android:label="@string/pr_t" />
+        <activity android:name=".ProofActivity" android:exported="false" android:label="@string/pr_t" />
         <activity android:name=".ProofPopupActivity" android:exported="true" android:label="@string/pr_action"
             android:theme="@style/Popup" android:excludeFromRecents="true" android:taskAffinity="">
             <intent-filter>
@@ -316,26 +314,14 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
-        <receiver android:name=".DigestAlarmReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="android.intent.action.TIME_SET" />
-                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
-            </intent-filter>
-        </receiver>
+        <receiver android:name=".DigestAlarmReceiver" android:exported="false" />
         <service android:name=".DigestTile" android:exported="true" android:label="@string/dg_t"
             android:icon="@drawable/ic_digest"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>
         <activity android:name=".ScamGuardActivity" android:exported="false" android:label="@string/sg_t" />
-        <receiver android:name=".ThreatFeedReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
+        <receiver android:name=".ThreatFeedReceiver" android:exported="false" />
         <service android:name=".FloatingNotesService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Floating notes bubble and panel shown over other apps until the user closes it" />
         </service>
@@ -349,12 +335,7 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-        <receiver android:name=".NoteReminderReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
+        <receiver android:name=".NoteReminderReceiver" android:exported="false" />
         <service android:name=".NotesTile" android:exported="true" android:label="@string/fn_t"
             android:icon="@drawable/ic_note"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">

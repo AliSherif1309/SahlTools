@@ -266,15 +266,31 @@ class SahlWifiFixVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopAll(userInitiated = true)
+            try {
+                controlExecutor.execute { stopAll(userInitiated = true) }
+            } catch (_: Throwable) {
+                stopAll(userInitiated = true)
+            }
             return START_NOT_STICKY
         }
 
-        startForegroundNotification()
-        if (intent?.action == ACTION_RELOAD && tunInterface != null && !stopping.get()) {
-            controlExecutor.execute { reloadTunnelForHandover() }
-        } else {
-            startTunnel()
+        if (!startForegroundNotification()) {
+            WifiFixRuntimeState.update(BypassState.ERROR, startedAtMs = null, error = "Foreground service start blocked")
+            refreshTile()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val action = intent?.action
+        try {
+            controlExecutor.execute {
+                if (action == ACTION_RELOAD && tunInterface != null && !stopping.get()) {
+                    reloadTunnelForHandover()
+                } else {
+                    startTunnel()
+                }
+            }
+        } catch (_: Throwable) {
+            stopSelf()
         }
         return START_STICKY
     }
@@ -303,7 +319,7 @@ class SahlWifiFixVpnService : VpnService() {
             .build()
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel("tools", getString(R.string.channel), NotificationManager.IMPORTANCE_LOW)
@@ -316,10 +332,15 @@ class SahlWifiFixVpnService : VpnService() {
         )
         val notif = buildNotification(initialText)
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        return try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -519,9 +540,20 @@ class SahlWifiFixVpnService : VpnService() {
         }.toTypedArray()
 
         val pThread = Thread({
-            try {
+            val rc = try {
                 SahlWifiFixNative.nativeStartProxy(proxyArgs)
             } catch (_: Throwable) {
+                -1
+            }
+            if (rc != 0 && !stopping.get() && tunnelGeneration.get() == gen) {
+                try {
+                    controlExecutor.execute {
+                        if (!stopping.get() && tunnelGeneration.get() == gen) {
+                            stopAll(userInitiated = false, failureMessage = "Local DPI proxy exited ($rc)")
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
             }
         }, "SahlByeDPI")
         proxyThread = pThread
@@ -531,19 +563,47 @@ class SahlWifiFixVpnService : VpnService() {
 
         val tThread = Thread({
             try {
-                Thread.sleep(80)
-                if (!stopping.get() && tunnelGeneration.get() == gen) {
+                if (awaitLocalSocksReady(gen) && !stopping.get() && tunnelGeneration.get() == gen) {
                     SahlWifiFixNative.nativeStartTunnel(yamlConfig, tun.fd, cfg.blockQuic)
+                } else if (!stopping.get() && tunnelGeneration.get() == gen) {
+                    controlExecutor.execute {
+                        if (!stopping.get() && tunnelGeneration.get() == gen) {
+                            stopAll(userInitiated = false, failureMessage = "Local SOCKS proxy did not become ready")
+                        }
+                    }
                 }
             } catch (_: Throwable) {
             } finally {
                 if (!stopping.get() && tunnelGeneration.get() == gen) {
-                    stopAll(userInitiated = false)
+                    try {
+                        controlExecutor.execute {
+                            if (!stopping.get() && tunnelGeneration.get() == gen) {
+                                stopAll(userInitiated = false)
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }, "SahlHevTunnel")
         tunnelThread = tThread
         tThread.start()
+    }
+
+    private fun awaitLocalSocksReady(gen: Long): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500L)
+        while (!stopping.get() && tunnelGeneration.get() == gen && System.nanoTime() < deadline) {
+            val s = java.net.Socket()
+            try {
+                s.connect(java.net.InetSocketAddress(NetShieldTunnelConfig.SOCKS_HOST, NetShieldTunnelConfig.SOCKS_PORT), 120)
+                return true
+            } catch (_: Throwable) {
+                try { Thread.sleep(25) } catch (_: InterruptedException) { return false }
+            } finally {
+                try { s.close() } catch (_: Throwable) {}
+            }
+        }
+        return false
     }
 
     private fun scheduleHandoverReload() {
@@ -706,8 +766,15 @@ class SahlWifiFixVpnService : VpnService() {
     private fun tearDownNativeOnly() {
         try { SahlWifiFixNative.nativeStopTunnel() } catch (_: Throwable) {}
         try { SahlWifiFixNative.nativeStopProxy() } catch (_: Throwable) {}
-        try { tunnelThread?.join(500) } catch (_: Throwable) {}
-        try { proxyThread?.join(500) } catch (_: Throwable) {}
+        val cur = Thread.currentThread()
+        val tt = tunnelThread
+        val pt = proxyThread
+        if (tt != null && tt !== cur) {
+            try { tt.join(700) } catch (_: Throwable) {}
+        }
+        if (pt != null && pt !== cur) {
+            try { pt.join(700) } catch (_: Throwable) {}
+        }
         tunnelThread = null
         proxyThread = null
     }
@@ -718,20 +785,21 @@ class SahlWifiFixVpnService : VpnService() {
         tunInterface = null
     }
 
-    private fun stopAll(userInitiated: Boolean) {
+    private fun stopAll(userInitiated: Boolean, failureMessage: String? = null) {
         if (!stopping.compareAndSet(false, true)) return
+        val prevStatus = WifiFixRuntimeState.status.value
+        val prevError = failureMessage ?: WifiFixRuntimeState.lastError.value
         pendingHandoverTask?.cancel(false)
         pendingHandoverTask = null
         tunnelGeneration.incrementAndGet()
         unregisterNetworkCallback()
-        WifiFixRuntimeState.update(BypassState.STOPPING, error = null)
+        WifiFixRuntimeState.update(BypassState.STOPPING, error = prevError)
         tearDownNativeAndTun()
+        val keepError = !userInitiated && (failureMessage != null || prevStatus == BypassState.ERROR)
         WifiFixRuntimeState.update(
-            if (userInitiated) BypassState.IDLE else WifiFixRuntimeState.status.value.let {
-                if (it == BypassState.ERROR) BypassState.ERROR else BypassState.IDLE
-            },
+            if (keepError) BypassState.ERROR else BypassState.IDLE,
             startedAtMs = null,
-            error = WifiFixRuntimeState.lastError.value,
+            error = if (keepError) prevError else null,
         )
         refreshTile()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -739,7 +807,11 @@ class SahlWifiFixVpnService : VpnService() {
     }
 
     override fun onRevoke() {
-        stopAll(userInitiated = true)
+        try {
+            controlExecutor.execute { stopAll(userInitiated = true) }
+        } catch (_: Throwable) {
+            stopAll(userInitiated = true)
+        }
         super.onRevoke()
     }
 
@@ -766,16 +838,29 @@ class WifiFixTile : TileService() {
     override fun onClick() {
         val state = WifiFixRuntimeState.status.value
         if (state == BypassState.RUNNING || state == BypassState.STARTING) {
-            startService(Intent(this, SahlWifiFixVpnService::class.java).setAction(SahlWifiFixVpnService.ACTION_STOP))
-            WifiFixRuntimeState.update(BypassState.STOPPING, error = null)
+            try {
+                startService(Intent(this, SahlWifiFixVpnService::class.java).setAction(SahlWifiFixVpnService.ACTION_STOP))
+                WifiFixRuntimeState.update(BypassState.STOPPING, error = null)
+            } catch (_: Throwable) {
+                WifiFixRuntimeState.update(BypassState.IDLE, startedAtMs = null, error = null)
+            }
             refresh()
             return
         }
 
-        val prep = VpnService.prepare(this)
+        val prep = try { VpnService.prepare(this) } catch (_: Throwable) { Intent() }
         if (prep == null) {
             WifiFixRuntimeState.update(BypassState.STARTING, startedAtMs = null, error = null)
-            startForegroundService(Intent(this, SahlWifiFixVpnService::class.java).setAction(SahlWifiFixVpnService.ACTION_START))
+            try {
+                startForegroundService(Intent(this, SahlWifiFixVpnService::class.java).setAction(SahlWifiFixVpnService.ACTION_START))
+            } catch (_: Throwable) {
+                WifiFixRuntimeState.update(BypassState.IDLE, startedAtMs = null, error = null)
+                openAndCollapse(
+                    Intent(this, NetworkDiagnosticActivity::class.java)
+                        .putExtra(NetworkDiagnosticActivity.EXTRA_AUTO_START_VPN, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
             refresh()
         } else {
             openAndCollapse(

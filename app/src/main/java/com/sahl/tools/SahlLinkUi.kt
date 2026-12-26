@@ -238,22 +238,31 @@ object SahlLinkUi {
 
         val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         contentBuilder(body, dialog)
-        val scroll = ScrollView(context).apply {
+        val maxScrollH = (context.resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(context.dp(240))
+        val scroll = object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val cappedH = MeasureSpec.makeMeasureSpec(maxScrollH, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, cappedH)
+            }
+        }.apply {
             isFillViewport = false
             addView(body)
         }
         sheetRoot.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // Apply bottom navigation inset padding cleanly
+        // Apply left/right/bottom safe-area + IME inset padding cleanly
+        val baseLeft = sheetRoot.paddingLeft
+        val baseRight = sheetRoot.paddingRight
         val baseBottom = sheetRoot.paddingBottom
         sheetRoot.setOnApplyWindowInsetsListener { v, insets ->
-            val bottomInset = if (Build.VERSION.SDK_INT >= 30) {
-                insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime()).bottom
+            val (lIns, rIns, bIns) = if (Build.VERSION.SDK_INT >= 30) {
+                val ins = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                intArrayOf(ins.left, ins.right, ins.bottom)
             } else {
                 @Suppress("DEPRECATION")
-                insets.systemWindowInsetBottom
+                intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             }
-            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, baseBottom + bottomInset)
+            v.setPadding(baseLeft + lIns, v.paddingTop, baseRight + rIns, baseBottom + bIns)
             insets
         }
 
@@ -265,6 +274,7 @@ object SahlLinkUi {
             setDimAmount(0.65f)
         }
         dialog.show()
+        sheetRoot.requestApplyInsets()
         return dialog
     }
 
@@ -486,11 +496,15 @@ object SahlLinkUi {
                 36,
                 12.5f
             ) {}
+            val sheetJob = kotlinx.coroutines.SupervisorJob()
+            val sheetScope = CoroutineScope(Dispatchers.Main + sheetJob)
+            dialog.setOnDismissListener { sheetJob.cancel() }
             refreshBtn.setOnClickListener {
                 refreshBtn.isEnabled = false
                 countLbl.text = context.getString(R.string.sl_val_checking)
-                CoroutineScope(Dispatchers.Main).launch {
+                sheetScope.launch {
                     val count = withContext(Dispatchers.IO) { OpenPhishStore.refreshFeed(context) }
+                    if (!dialog.isShowing) return@launch
                     refreshBtn.isEnabled = true
                     countLbl.text = context.getString(R.string.sl_settings_feeds_count, count)
                     Toast.makeText(context, context.getString(R.string.sl_settings_feeds_refreshed, count), Toast.LENGTH_SHORT).show()
@@ -555,6 +569,9 @@ object SahlLinkUi {
                 },
                 LinearLayout.LayoutParams(0, context.dp(40), 1f).apply { marginEnd = context.dp(8) }
             )
+            val vtSheetJob = kotlinx.coroutines.SupervisorJob()
+            val vtSheetScope = CoroutineScope(Dispatchers.Main + vtSheetJob)
+            dialog.setOnDismissListener { vtSheetJob.cancel() }
             btnRow.addView(
                 pillButton(context, context.getString(R.string.save_key), EMERALD, EMERALD_DARK_TEXT, null, 40, 13.5f) {
                     val k = keyInput.text.toString().trim().lowercase()
@@ -564,12 +581,13 @@ object SahlLinkUi {
                     } else {
                         status.setTextColor(SUB)
                         status.text = context.getString(R.string.vt_testing)
-                        CoroutineScope(Dispatchers.Main).launch {
+                        vtSheetScope.launch {
                             val ok = withContext(Dispatchers.IO) { LinkSafety.testKey(k) }
+                            if (!dialog.isShowing) return@launch
                             if (ok) {
                                 Tools.prefs(context).edit().putString("vtKey", k).apply()
                                 Toast.makeText(context, R.string.vt_key_ok, Toast.LENGTH_LONG).show()
-                                dialog.dismiss()
+                                try { dialog.dismiss() } catch (_: Throwable) {}
                                 done()
                             } else {
                                 status.setTextColor(DANGER)

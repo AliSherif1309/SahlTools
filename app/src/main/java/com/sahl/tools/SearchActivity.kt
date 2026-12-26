@@ -51,6 +51,8 @@ class SearchActivity : SahlActivity() {
 
     private val sources = listOf(
         Source("apps", null, R.string.s_apps, R.drawable.ic_apps),
+        Source("freezer", null, R.string.fr_t, R.drawable.ic_freeze),
+        Source("notes", null, R.string.fn_t, R.drawable.ic_note),
         Source("people", "com.sahl.contacts.union", R.string.s_people, R.drawable.ic_people),
         Source("messages", "com.sahl.messages.union", R.string.s_messages, R.drawable.ic_chat),
         Source("calls", "com.sahl.phone.union", R.string.s_calls, R.drawable.ic_call),
@@ -60,6 +62,7 @@ class SearchActivity : SahlActivity() {
 
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newFixedThreadPool(6)
+    private val activeFutures = ArrayList<java.util.concurrent.Future<*>>()
     private lateinit var results: LinearLayout
     private lateinit var hint: TextView
     private var generation = 0
@@ -85,35 +88,68 @@ class SearchActivity : SahlActivity() {
         pool.execute { loadInstalledApps() }
     }
 
+    override fun onResume() {
+        super.onResume()
+        cachedApps = null
+        if (!pool.isShutdown) {
+            try { pool.execute { loadInstalledApps() } } catch (_: Throwable) {}
+        }
+    }
+
     override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
+        synchronized(activeFutures) {
+            activeFutures.forEach { it.cancel(true) }
+            activeFutures.clear()
+        }
         pool.shutdownNow()
         super.onDestroy()
     }
 
     private fun run(q: String) {
+        if (isFinishing || isDestroyed || pool.isShutdown) return
         val gen = ++generation
+        synchronized(activeFutures) {
+            activeFutures.forEach { it.cancel(true) }
+            activeFutures.clear()
+        }
         results.removeAllViews()
         val trimmed = q.trim()
         if (trimmed.length < 2) { hint.visibility = View.VISIBLE; return }
         hint.visibility = View.GONE
         val quick = QuickAnswer.eval(trimmed)
 
-        Thread {
-            val tasks = sources.map { src ->
-                src to pool.submit(Callable {
-                    when (src.id) {
-                        "apps" -> queryApps(trimmed)
-                        "digest" -> queryDigest(trimmed)
-                        else -> queryProvider(src.authority!!, trimmed)
+        try {
+            val coordinator = pool.submit {
+                val tasks = sources.mapNotNull { src ->
+                    if (pool.isShutdown || Thread.currentThread().isInterrupted) return@mapNotNull null
+                    val fut = try {
+                        pool.submit(Callable {
+                            when (src.id) {
+                                "apps" -> queryApps(trimmed)
+                                "freezer" -> queryFrozenApps(trimmed)
+                                "notes" -> queryNotes(trimmed)
+                                "digest" -> queryDigest(trimmed)
+                                else -> queryProvider(src.authority!!, trimmed)
+                            }
+                        })
+                    } catch (_: Throwable) {
+                        null
                     }
-                })
+                    fut?.let { src to it }
+                }
+                synchronized(activeFutures) { tasks.forEach { activeFutures.add(it.second) } }
+                val groups = tasks.mapNotNull { (src, fut) ->
+                    val hits = try { fut.get(2500, TimeUnit.MILLISECONDS) } catch (_: Throwable) { emptyList() }
+                    if (hits.isNotEmpty()) src to hits else null
+                }
+                main.post {
+                    if (!isFinishing && !isDestroyed && gen == generation) show(quick, groups)
+                }
             }
-            val groups = tasks.mapNotNull { (src, fut) ->
-                val hits = try { fut.get(2500, TimeUnit.MILLISECONDS) } catch (_: Throwable) { emptyList() }
-                if (hits.isNotEmpty()) src to hits else null
-            }
-            runOnUiThread { if (gen == generation) show(quick, groups) }
-        }.start()
+            synchronized(activeFutures) { activeFutures.add(coordinator) }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun loadInstalledApps(): List<AppEntry> {
@@ -149,10 +185,44 @@ class SearchActivity : SahlActivity() {
             .map { Hit("app", it.label, it.pkg, 0L, "LAUNCH_APP", "", "", it.pkg, it.icon) }
     }
 
+    private fun queryFrozenApps(q: String): List<Hit> = try {
+        val words = q.lowercase().split(' ').filter { it.isNotBlank() }
+        val pm = packageManager
+        Freezer.list(this).mapNotNull { pkg ->
+            if (!Freezer.isDisabledOrSuspended(this, pkg)) return@mapNotNull null
+            val ai = try { pm.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS) } catch (_: Throwable) { return@mapNotNull null }
+            val label = pm.getApplicationLabel(ai).toString()
+            val hay = "$label $pkg".lowercase()
+            if (!words.all { hay.contains(it) }) return@mapNotNull null
+            val icon = try { pm.getApplicationIcon(ai) } catch (_: Throwable) { null }
+            Hit("frozen", label, getString(R.string.fr_t), 0L, "UNFREEZE_APP", "pkg", pkg, pkg, icon)
+        }.take(6)
+    } catch (_: Throwable) { emptyList() }
+
+    private fun queryNotes(q: String): List<Hit> = try {
+        val normQ = Norm.text(q)
+        val words = normQ.split(' ').filter { it.isNotBlank() }
+        NotesStore.get(this).all().filter { note ->
+            val hay = Norm.text("${note.title} ${note.body}")
+            words.all { hay.contains(it) }
+        }.take(8).map { note ->
+            Hit(
+                "note",
+                note.title.ifBlank { note.body.lineSequence().firstOrNull().orEmpty().take(48) },
+                note.body.replace('\n', ' ').take(100),
+                note.updated,
+                "OPEN_NOTE",
+                "note_id",
+                note.id.toString(),
+                packageName
+            )
+        }
+    } catch (_: Throwable) { emptyList() }
+
     private fun queryDigest(q: String): List<Hit> = try {
         DigestStore.get(this).searchAll(q, 12).map { item ->
             val sub = listOf(item.appName, item.body).filter { it.isNotBlank() }.joinToString(" · ")
-            Hit("digest", item.title.ifBlank { item.appName }, sub, item.postedAt, "OPEN_DIGEST", "", "", item.pkg)
+            Hit("digest", item.title.ifBlank { item.appName }, sub, item.postedAt, "OPEN_DIGEST", item.dayKey.toString(), q, item.pkg)
         }
     } catch (_: Throwable) { emptyList() }
 
@@ -229,7 +299,13 @@ class SearchActivity : SahlActivity() {
     private fun open(h: Hit) {
         when (h.action) {
             "LAUNCH_APP" -> try { packageManager.getLaunchIntentForPackage(h.pkg)?.let { startActivity(it) } } catch (_: Exception) {}
-            "OPEN_DIGEST" -> startActivity(Intent(this, DigestActivity::class.java))
+            "UNFREEZE_APP" -> Freezer.launch(this, h.pkg)
+            "OPEN_NOTE" -> startActivity(Intent(this, NotesActivity::class.java).putExtra("note_id", h.value.toLongOrNull() ?: -1L))
+            "OPEN_DIGEST" -> startActivity(
+                Intent(this, DigestActivity::class.java)
+                    .putExtra("extra_day", h.key)
+                    .putExtra("extra_query", h.value)
+            )
             else -> try {
                 startActivity(Intent(h.action).setPackage(h.pkg).putExtra(h.key, h.value)
                     .apply { if (h.key == "id") h.value.toLongOrNull()?.let { putExtra("id", it) } })
@@ -244,15 +320,25 @@ class SearchActivity : SahlActivity() {
 object QuickAnswer {
     private val unitRx = Regex("""^(-?\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s+(?:to|in)\s+([a-zA-Z]+)$""")
 
+    private fun normalizeDigits(s: String): String = buildString(s.length) {
+        for (ch in s) append(
+            when (ch) {
+                in '٠'..'٩' -> '0' + (ch - '٠')
+                in '۰'..'۹' -> '0' + (ch - '۰')
+                '×' -> '*'
+                '÷' -> '/'
+                '−' -> '-'
+                else -> ch
+            }
+        )
+    }
+
     fun eval(raw: String): Pair<String, String>? {
         val q = raw.trim()
-        // 1. Arabic <-> English digits if input contains Arabic-Indic digits
-        if (q.any { it in '٠'..'٩' }) {
-            val western = q.map { if (it in '٠'..'٩') ('0' + (it - '٠')) else it }.joinToString("")
-            return western to "Digits"
-        }
-        // 2. Unit conversion
-        unitRx.matchEntire(q.lowercase(Locale.US))?.let { m ->
+        val hasArabicDigits = q.any { it in '٠'..'٩' || it in '۰'..'۹' }
+        val norm = normalizeDigits(q)
+        // 1. Unit conversion (works with Arabic or Western digits)
+        unitRx.matchEntire(norm.lowercase(Locale.US))?.let { m ->
             val v = m.groupValues[1].toDoubleOrNull() ?: return null
             val from = m.groupValues[2]
             val to = m.groupValues[3]
@@ -260,19 +346,25 @@ object QuickAnswer {
                 return fmtNum(res) + " $to" to "$v $from → $to"
             }
         }
-        // 3. Math expression (must contain at least one operator)
-        if (q.any { it in "+-*/%^" } && q.all { it in "0123456789.+-*/%^() " }) {
-            evalMath(q)?.let { res ->
-                if (!res.isNaN() && !res.isInfinite()) return fmtNum(res) to q
+        // 2. Math expression (works with Arabic or Western digits; must contain at least one operator)
+        if (norm.any { it in "+-*/%^" } && norm.all { it in "0123456789.+-*/%^() " }) {
+            evalMath(norm)?.let { res ->
+                if (!res.isNaN() && !res.isInfinite()) return fmtNum(res) to norm
             }
+        }
+        // 3. Plain Arabic -> Western digit conversion
+        if (hasArabicDigits) {
+            return norm to "0–9"
         }
         return null
     }
 
     private fun fmtNum(v: Double): String {
-        val rounded = v.toLong()
-        return if (kotlin.math.abs(v - rounded) < 1e-9) rounded.toString()
-        else String.format(Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+        if (kotlin.math.abs(v) < 1e15) {
+            val rounded = kotlin.math.round(v).toLong()
+            if (kotlin.math.abs(v - rounded) < 1e-9) return rounded.toString()
+        }
+        return String.format(Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
     }
 
     private fun convertUnit(v: Double, from: String, to: String): Double? = when (from to to) {
@@ -330,7 +422,8 @@ object QuickAnswer {
             if (pos < s.length && s[pos] == '(') {
                 pos++
                 x = parseExpr()
-                if (pos < s.length && s[pos] == ')') pos++
+                if (pos >= s.length || s[pos] != ')') throw IllegalArgumentException("Unclosed parenthesis")
+                pos++
             } else {
                 val start = pos
                 while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++

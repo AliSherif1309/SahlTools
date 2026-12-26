@@ -407,14 +407,5 @@ object MapLinkResolver {
         }
     }
 
-    private fun isPrivateOrLoopback(host: String): Boolean {
-        val h = host.lowercase(Locale.US)
-        if (h == "localhost" || h == "::1" || h == "[::1]") return true
-        return try {
-            val addr = InetAddress.getByName(h)
-            addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    private fun isPrivateOrLoopback(host: String): Boolean = LinkOptimizer.isPrivateOrLocalAddress(host)
 }

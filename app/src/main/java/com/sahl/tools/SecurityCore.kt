@@ -205,40 +205,55 @@ object HashBlocklistStore {
         return v
     }
 
+    private val lock = Any()
+    @Volatile private var cachedHashes: LongArray? = null
+    @Volatile private var cachedLastMod: Long = -1L
+
+    private fun loadSortedHashes(c: Context): LongArray {
+        val file = blockFile(c)
+        if (!file.exists() || file.length() < 8L) return LongArray(0)
+        val mod = file.lastModified()
+        cachedHashes?.let { arr -> if (cachedLastMod == mod) return arr }
+        return synchronized(lock) {
+            cachedHashes?.let { arr -> if (cachedLastMod == mod) return@synchronized arr }
+            val loaded = try {
+                val n = (file.length() / 8L).toInt().coerceAtMost(2_000_000)
+                val arr = LongArray(n)
+                java.io.DataInputStream(file.inputStream().buffered()).use { inp ->
+                    for (i in 0 until n) arr[i] = inp.readLong()
+                }
+                arr
+            } catch (_: Throwable) {
+                LongArray(0)
+            }
+            cachedHashes = loaded
+            cachedLastMod = mod
+            loaded
+        }
+    }
+
     fun contains(c: Context, domain: String): Boolean {
         val norm = domain.trim().lowercase(Locale.US).removePrefix("www.").trimEnd('.')
         if (norm.isEmpty()) return false
         if (norm in seedDomains) return true
-        val file = blockFile(c)
-        if (!file.exists() || file.length() < 8L) return false
+        val arr = loadSortedHashes(c)
+        if (arr.isEmpty()) return false
         val target = hash64(norm)
-        return try {
-            RandomAccessFile(file, "r").use { raf ->
-                val ch = raf.channel
-                val n = (ch.size() / 8L).toInt()
-                val buf = ch.map(FileChannel.MapMode.READ_ONLY, 0L, n * 8L).order(ByteOrder.BIG_ENDIAN)
-                var lo = 0
-                var hi = n - 1
-                while (lo <= hi) {
-                    val mid = (lo + hi) ushr 1
-                    val cur = buf.getLong(mid * 8)
-                    val cmp = java.lang.Long.compareUnsigned(cur, target)
-                    when {
-                        cmp < 0 -> lo = mid + 1
-                        cmp > 0 -> hi = mid - 1
-                        else -> return@use true
-                    }
-                }
-                false
+        var lo = 0
+        var hi = arr.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = java.lang.Long.compareUnsigned(arr[mid], target)
+            when {
+                cmp < 0 -> lo = mid + 1
+                cmp > 0 -> hi = mid - 1
+                else -> return true
             }
-        } catch (_: Throwable) {
-            false
         }
+        return false
     }
 
     fun writeSorted(c: Context, rawHashes: LongArray) {
-        val sorted = rawHashes.clone()
-        java.util.Arrays.sort(sorted)
         // Unsigned sort using signed-flip trick: xor Long.MIN_VALUE, sort, xor back
         val flipped = LongArray(rawHashes.size) { rawHashes[it] xor Long.MIN_VALUE }
         java.util.Arrays.sort(flipped)
@@ -257,9 +272,13 @@ object HashBlocklistStore {
                 }
             }
         }
-        val dest = blockFile(c)
-        if (dest.exists()) dest.delete()
-        tmp.renameTo(dest)
+        synchronized(lock) {
+            val dest = blockFile(c)
+            if (dest.exists()) dest.delete()
+            tmp.renameTo(dest)
+            cachedHashes = null
+            cachedLastMod = -1L
+        }
         Tools.prefs(c).edit()
             .putInt("sg_block_count", uniqueCount)
             .putLong("sg_block_sync", System.currentTimeMillis())
@@ -377,53 +396,49 @@ object SafeUnshortener {
 
             val next = fetchRedirectLocation(current) ?: break
             val resolvedNext = runCatching { URL(URL(current), next).toString() }.getOrNull() ?: break
-            val nextScheme = Uri.parse(resolvedNext).scheme?.lowercase(Locale.US) ?: ""
+            val nextParsed = LinkOptimizer.parseUrl(resolvedNext) ?: break
+            if (nextParsed.scheme != "http" && nextParsed.scheme != "https") break
+            if (LinkOptimizer.isPrivateOrLocalHost(nextParsed.host)) break
+            if (resolvedNext in hops) break
             hops.add(resolvedNext)
-            if (nextScheme != "http" && nextScheme != "https") break
-            if (resolvedNext in hops.dropLast(1)) break
             current = resolvedNext
         }
         return hops
     }
 
-    private fun fetchRedirectLocation(url: String): String? = try {
-        var con = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "HEAD"
-            instanceFollowRedirects = false
-            connectTimeout = 4000
-            readTimeout = 4000
-            setRequestProperty("User-Agent", "Mozilla/5.0")
-        }
-        var code = con.responseCode
-        if (code == 405) {
-            con.disconnect()
+    private fun fetchRedirectLocation(url: String): String? {
+        var con: HttpURLConnection? = null
+        return try {
             con = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
+                requestMethod = "HEAD"
                 instanceFollowRedirects = false
                 connectTimeout = 4000
                 readTimeout = 4000
                 setRequestProperty("User-Agent", "Mozilla/5.0")
-                setRequestProperty("Range", "bytes=0-0")
             }
-            code = con.responseCode
+            var code = con.responseCode
+            if (code == 405) {
+                con.disconnect()
+                con = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    setRequestProperty("Range", "bytes=0-0")
+                }
+                code = con.responseCode
+            }
+            val loc = if (code in 300..399) con.getHeaderField("Location") else null
+            loc?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { con?.disconnect() } catch (_: Throwable) {}
         }
-        val loc = if (code in 300..399) con.getHeaderField("Location") else null
-        con.disconnect()
-        loc?.takeIf { it.isNotBlank() }
-    } catch (_: Throwable) {
-        null
     }
 
-    private fun isPrivateOrLoopback(host: String): Boolean {
-        val h = host.lowercase(Locale.US)
-        if (h == "localhost" || h == "::1" || h == "[::1]") return true
-        return try {
-            val addr = InetAddress.getByName(h)
-            addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    private fun isPrivateOrLoopback(host: String): Boolean = LinkOptimizer.isPrivateOrLocalAddress(host)
 }
 
 data class UrlRiskReport(

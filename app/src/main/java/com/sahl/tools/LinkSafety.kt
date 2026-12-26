@@ -75,26 +75,38 @@ object LinkSafety {
     }
 
     /** Network HEAD check for file downloads. Blocking. */
-    fun downloadHead(url: String): String? = try {
-        val con = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "HEAD"; connectTimeout = 6000; readTimeout = 6000; setRequestProperty("User-Agent", "Mozilla/5.0")
+    fun downloadHead(url: String): String? {
+        val parsed = LinkOptimizer.parseUrl(url) ?: return null
+        if (LinkOptimizer.isPrivateOrLocalAddress(parsed.host)) return null
+        var con: HttpURLConnection? = null
+        return try {
+            con = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            val type = con.contentType?.lowercase(java.util.Locale.US) ?: ""
+            val disp = con.getHeaderField("Content-Disposition")?.lowercase(java.util.Locale.US) ?: ""
+            when {
+                "android.package-archive" in type -> "Android app (APK)"
+                "attachment" in disp -> fileTypes[disp.substringAfterLast('.').trim('"', ' ', ';')] ?: "File download"
+                "octet-stream" in type || "x-msdownload" in type -> "File download"
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { con?.disconnect() } catch (_: Throwable) {}
         }
-        val type = con.contentType?.lowercase() ?: ""
-        val disp = con.getHeaderField("Content-Disposition")?.lowercase() ?: ""
-        con.disconnect()
-        when {
-            "android.package-archive" in type -> "Android app (APK)"
-            "attachment" in disp -> fileTypes[disp.substringAfterLast('.').trim('"', ' ', ';')] ?: "File download"
-            "octet-stream" in type || "x-msdownload" in type -> "File download"
-            else -> null
-        }
-    } catch (_: Exception) { null }
+    }
 
     /** If the link downloads a file instead of opening a page, says what kind. Blocking (asks the server). */
     fun download(url: String): String? = downloadExt(url) ?: downloadHead(url)
 
     /** Canonical hostname key. Preserve www and every subdomain: trust is exact-host only. */
-    fun normHost(host: String) = host.trim().lowercase().removeSuffix(".")
+    fun normHost(host: String) = host.trim().lowercase(java.util.Locale.US).removeSuffix(".")
 
     fun trustedDomains(c: Context): Set<String> =
         Tools.prefs(c).getStringSet("trusted_domains", emptySet())?.toSet() ?: emptySet()
@@ -155,9 +167,13 @@ object LinkSafety {
             requestMethod = "POST"; doOutput = true; connectTimeout = 10000; readTimeout = 10000
             setRequestProperty("x-apikey", key); setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
         }
-        con.outputStream.use { it.write(("url=" + URLEncoder.encode(url, "UTF-8")).toByteArray()) }
-        if (con.responseCode != 200) throw IllegalStateException("VT ${con.responseCode}")
-        val analysis = JSONObject(con.inputStream.bufferedReader().readText()).getJSONObject("data").getString("id")
+        val analysis = try {
+            con.outputStream.use { it.write(("url=" + URLEncoder.encode(url, "UTF-8")).toByteArray()) }
+            if (con.responseCode != 200) throw IllegalStateException("VT ${con.responseCode}")
+            JSONObject(con.inputStream.bufferedReader().use { it.readText() }).getJSONObject("data").getString("id")
+        } finally {
+            try { con.disconnect() } catch (_: Throwable) {}
+        }
         repeat(8) { n ->
             progress(n + 1)
             Thread.sleep(5000)
@@ -171,11 +187,15 @@ object LinkSafety {
         val con = (URL("https://www.virustotal.com/api/v3/$path").openConnection() as HttpURLConnection).apply {
             connectTimeout = 10000; readTimeout = 10000; setRequestProperty("x-apikey", key)
         }
-        return when (con.responseCode) {
-            200 -> JSONObject(con.inputStream.bufferedReader().readText())
-            404 -> null
-            401 -> throw SecurityException("bad key")
-            else -> throw IllegalStateException("VT ${con.responseCode}")
+        return try {
+            when (con.responseCode) {
+                200 -> JSONObject(con.inputStream.bufferedReader().use { it.readText() })
+                404 -> null
+                401 -> throw SecurityException("bad key")
+                else -> throw IllegalStateException("VT ${con.responseCode}")
+            }
+        } finally {
+            try { con.disconnect() } catch (_: Throwable) {}
         }
     }
 

@@ -81,6 +81,17 @@ class NotesActivity : Activity() {
         super.onPause()
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (activeNoteId > 0L) {
+            saveEditorNow()
+            activeNoteId = 0L
+            draw()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
     private fun draw() {
         while (col.childCount > 1) col.removeViewAt(1)
         if (activeNoteId > 0L) {
@@ -115,10 +126,10 @@ class NotesActivity : Activity() {
                         startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                     } else if (FloatingNotesService.isOn(this@NotesActivity)) {
                         FloatingNotesService.stop(this@NotesActivity)
-                        draw()
+                        h.postDelayed({ if (!isFinishing && !isDestroyed) draw() }, 200)
                     } else {
                         FloatingNotesService.start(this@NotesActivity)
-                        draw()
+                        h.postDelayed({ if (!isFinishing && !isDestroyed) draw() }, 200)
                     }
                 },
                 sahlButton(getString(R.string.fn_export)) { shareText(store.exportJson()) },

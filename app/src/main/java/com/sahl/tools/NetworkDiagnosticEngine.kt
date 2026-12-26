@@ -135,10 +135,19 @@ class NetworkDiagnosticEngine(
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .substringBefore('/')
+                .substringBefore('\\')
                 .substringBefore('?')
+                .substringBefore('#')
+                .substringBefore('@')
                 .substringBefore(':')
                 .trim('.')
-            if (cleaned.isBlank() || cleaned.any { it.isWhitespace() }) return DEFAULT_DOMAIN
+            if (cleaned.isBlank() || cleaned.length > 253 || !cleaned.contains('.')) return DEFAULT_DOMAIN
+            val labels = cleaned.split('.')
+            for (lbl in labels) {
+                if (lbl.isEmpty() || lbl.length > 63) return DEFAULT_DOMAIN
+                if (lbl.startsWith('-') || lbl.endsWith('-')) return DEFAULT_DOMAIN
+                if (!lbl.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }) return DEFAULT_DOMAIN
+            }
             return cleaned
         }
 
@@ -940,6 +949,7 @@ class NetworkDiagnosticEngine(
             sslSocket = ssl
             val params = ssl.sslParameters
             params.serverNames = listOf(SNIHostName(host))
+            params.endpointIdentificationAlgorithm = "HTTPS"
             ssl.sslParameters = params
             step = "TLS handshake"
             tracker?.enter(trackerKey, "$host:$port [$step]")
@@ -1129,19 +1139,22 @@ class NetworkDiagnosticEngine(
     }
 
     /**
-     * Sends a minimal QUIC v1 Initial-like long-header UDP datagram (padded to 1200 bytes)
-     * to port 443 and waits for any QUIC response (Version Negotiation / Initial / Retry).
+     * Sends an RFC 9000 greased-version QUIC Initial long-header UDP datagram (padded to 1200 bytes)
+     * to port 443 so compliant QUIC servers immediately respond with a Version Negotiation packet
+     * instead of silently dropping an undecryptable v1 payload.
      */
     private fun probeQuicInitial(host: String, port: Int, timeoutMs: Int) {
         val packet = ByteArray(1200)
         val rng = SecureRandom()
         packet[0] = 0xC0.toByte() // Long header, Fixed bit, Initial (0x00)
-        // QUIC Version 1 (0x00000001)
-        packet[1] = 0x00; packet[2] = 0x00; packet[3] = 0x00; packet[4] = 0x01
+        // RFC 9000 reserved/greased version (0x?a?a?a?a) triggers Version Negotiation
+        packet[1] = 0x0A; packet[2] = 0x0A; packet[3] = 0x0A; packet[4] = 0x0A
         packet[5] = 8 // DCID len
         val dcid = ByteArray(8).also { rng.nextBytes(it) }
         System.arraycopy(dcid, 0, packet, 6, 8)
-        packet[14] = 0 // SCID len
+        packet[14] = 8 // SCID len
+        val scid = ByteArray(8).also { rng.nextBytes(it) }
+        System.arraycopy(scid, 0, packet, 15, 8)
 
         DatagramSocket().use { socket ->
             socket.soTimeout = timeoutMs

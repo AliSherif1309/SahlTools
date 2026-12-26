@@ -202,16 +202,17 @@ object OtpAutoCopy {
     private fun clearIfStillSahlOtp(context: Context) {
         val cm = context.getSystemService(ClipboardManager::class.java) ?: return
         val desc = try { cm.primaryClipDescription } catch (_: Throwable) { null }
-        if (desc != null && desc.label?.toString() == CLIP_LABEL) {
-            if (Build.VERSION.SDK_INT >= 28) {
-                try {
-                    cm.clearPrimaryClip()
-                } catch (_: Throwable) {
-                    cm.setPrimaryClip(ClipData.newPlainText("", ""))
-                }
-            } else {
-                cm.setPrimaryClip(ClipData.newPlainText("", ""))
+        // On Android 10–15, apps without window focus receive null from primaryClipDescription;
+        // if we can read the label and it belongs to another app, preserve the user's newer clip.
+        if (desc != null && desc.label?.toString() != CLIP_LABEL) return
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                cm.clearPrimaryClip()
+            } catch (_: Throwable) {
+                try { cm.setPrimaryClip(ClipData.newPlainText("", "")) } catch (_: Throwable) {}
             }
+        } else {
+            try { cm.setPrimaryClip(ClipData.newPlainText("", "")) } catch (_: Throwable) {}
         }
     }
 
@@ -270,15 +271,17 @@ class OtpAutoCopyActivity : Activity() {
             setPadding(0, dp(2), 0, dp(6))
         }
         val openAccessBtn = sahlButton(getString(R.string.otp_open_access)) {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Throwable) {}
         }
         appInfoBtn = sahlButton(getString(R.string.dg_open_app_info)) {
-            startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:$packageName")
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
                 )
-            )
+            } catch (_: Throwable) {}
         }
         statusCard.addView(statusBadge)
         statusCard.addView(statusDesc)
@@ -347,6 +350,7 @@ class OtpAutoCopyActivity : Activity() {
             }
         )
         lastCodeLabel = label("", 28f, R.color.emerald, true).apply {
+            textDirection = View.TEXT_DIRECTION_LTR
             setPadding(0, dp(2), 0, dp(2))
         }
         lastMetaLabel = label("", 13f, R.color.sub).apply {
@@ -387,19 +391,29 @@ class OtpAutoCopyActivity : Activity() {
         col.addSpaced(tipCard)
     }
 
+    private var receiverRegistered = false
+
     override fun onResume() {
         super.onResume()
         val filter = IntentFilter(ACTION_OTP_UPDATED)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(receiver, filter)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            receiverRegistered = true
+        } catch (_: Throwable) {
+            receiverRegistered = false
         }
         refresh()
     }
 
     override fun onPause() {
-        unregisterReceiver(receiver)
+        if (receiverRegistered) {
+            receiverRegistered = false
+            try { unregisterReceiver(receiver) } catch (_: Throwable) {}
+        }
         super.onPause()
     }
 

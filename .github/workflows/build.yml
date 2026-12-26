@@ -30,24 +30,32 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Build
+      - name: Run unit tests & build release
         run: |
           set -o pipefail
-          gradle assembleRelease --no-daemon 2>&1 | tee build.log || {
-            grep -E "^e: |error:|What went wrong|Lint found|Error:" -A2 build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+          gradle testDebugUnitTest assembleRelease --no-daemon 2>&1 | tee build.log || {
+            grep -E "^e: |error:|What went wrong|FAILED|Lint found|Error:" -A2 build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
             exit 1; }
         env:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
-      - name: Name the APK and notes
+      - name: Name the APK, checksums, and notes
         env:
           MSG: ${{ github.event.head_commit.message }}
         run: |
-          cp app/build/outputs/apk/release/*.apk SahlTools-v1.${{ github.run_number }}.apk
+          APK_NAME="SahlTools-v1.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/*.apk "$APK_NAME"
+          sha256sum "$APK_NAME" > SHA256SUMS.txt
           printf '%s\n' "$MSG" | head -n 1 > notes.txt
+          printf '\n### SHA-256\n```\n%s\n```\n' "$(cat SHA256SUMS.txt)" >> notes.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.${{ github.run_number }}
           name: Sahl Tools v1.${{ github.run_number }}
           body_path: notes.txt
-          files: SahlTools-v1.${{ github.run_number }}.apk
+          files: |
+            SahlTools-v1.${{ github.run_number }}.apk
+            SHA256SUMS.txt
           make_latest: true
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"

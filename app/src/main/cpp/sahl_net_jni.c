@@ -1,3 +1,4 @@
+#include <getopt.h>
 #include <jni.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -15,9 +16,14 @@ extern void sahl_set_block_quic(int enabled);
 extern uint64_t sahl_get_quic_blocked_count(void);
 
 static atomic_int g_proxy_running = 0;
+static atomic_int g_proxy_stop_requested = 0;
 static atomic_int g_tunnel_running = 0;
 static struct params g_default_params;
 static int g_default_params_saved = 0;
+
+int sahl_proxy_should_stop(void) {
+    return atomic_load(&g_proxy_stop_requested);
+}
 
 JNIEXPORT jint JNICALL
 Java_com_sahl_tools_SahlWifiFixNative_nativeStartProxy(
@@ -31,13 +37,16 @@ Java_com_sahl_tools_SahlWifiFixNative_nativeStartProxy(
         return -1;
     }
 
+    atomic_store(&g_proxy_stop_requested, 0);
+    server_fd = -1;
+
     if (!g_default_params_saved) {
         memcpy(&g_default_params, &params, sizeof(struct params));
         g_default_params_saved = 1;
     } else {
         memcpy(&params, &g_default_params, sizeof(struct params));
     }
-    optind = 1;
+    optind = 0;
 
     jsize argc = (*env)->GetArrayLength(env, jargs);
     char **argv = (char **)calloc((size_t)argc + 1, sizeof(char *));
@@ -55,6 +64,7 @@ Java_com_sahl_tools_SahlWifiFixNative_nativeStartProxy(
     }
 
     int rc = ciadpi_entry_main((int)argc, argv);
+    server_fd = -1;
 
     for (jsize i = 0; i < argc; i++) {
         free(argv[i]);
@@ -72,8 +82,10 @@ Java_com_sahl_tools_SahlWifiFixNative_nativeStopProxy(
 ) {
     (void)env;
     (void)thiz;
-    if (atomic_load(&g_proxy_running) && server_fd >= 0) {
-        shutdown(server_fd, SHUT_RDWR);
+    atomic_store(&g_proxy_stop_requested, 1);
+    int fd = server_fd;
+    if (atomic_load(&g_proxy_running) && fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
     }
 }
 
@@ -91,16 +103,23 @@ Java_com_sahl_tools_SahlWifiFixNative_nativeStartTunnel(
         return -1;
     }
 
+    int dupFd = dup((int)tunFd);
+    if (dupFd < 0) {
+        atomic_store(&g_tunnel_running, 0);
+        return -1;
+    }
+
     sahl_set_block_quic(blockQuic == JNI_TRUE ? 1 : 0);
 
     const char *cfg = (*env)->GetStringUTFChars(env, jconfigYaml, NULL);
     int rc = -1;
     if (cfg) {
         size_t len = strlen(cfg);
-        rc = hev_socks5_tunnel_main_from_str((const unsigned char *)cfg, (unsigned int)len, (int)tunFd);
+        rc = hev_socks5_tunnel_main_from_str((const unsigned char *)cfg, (unsigned int)len, dupFd);
         (*env)->ReleaseStringUTFChars(env, jconfigYaml, cfg);
     }
 
+    close(dupFd);
     sahl_set_block_quic(0);
     atomic_store(&g_tunnel_running, 0);
     return (jint)rc;
