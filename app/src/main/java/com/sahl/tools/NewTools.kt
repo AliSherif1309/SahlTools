@@ -50,12 +50,15 @@ private fun fmtBytes(b: Long): String = when {
 /** Measures ping, download and upload against Cloudflare's nearest server (4 parallel streams, like big speed tests). */
 class SpeedActivity : Activity() {
     private val h = Handler(Looper.getMainLooper())
+    private lateinit var gauge: SpeedGaugeView
+    private lateinit var gradeBadge: TextView
     private lateinit var pingV: TextView
     private lateinit var downV: TextView
     private lateinit var upV: TextView
     private lateinit var status: TextView
     private lateinit var bar: ProgressBar
     private lateinit var go: TextView
+    private lateinit var historyCard: LinearLayout
     @Volatile private var running = false
     @Volatile private var cancelled = false
 
@@ -63,12 +66,46 @@ class SpeedActivity : Activity() {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val col = sahlScreen(getString(R.string.speed_t))
-        fun big(title: Int): TextView {
-            val v = label("—", 34f, R.color.emerald, true)
-            col.addSpaced(card().apply { addView(label(getString(title), 14f, R.color.sub)); addView(v) })
-            return v
+
+        val gaugeCard = card().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            gauge = SpeedGaugeView(this@SpeedActivity)
+            addView(gauge, LinearLayout.LayoutParams(-1, -2))
+            gradeBadge = label("", 12.5f, R.color.card, true).apply {
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                background = rounded(R.color.emerald, 14)
+            }
+            addView(gradeBadge, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
         }
-        pingV = big(R.string.speed_ping); downV = big(R.string.speed_down); upV = big(R.string.speed_up)
+        col.addSpaced(gaugeCard)
+
+        fun metricTile(title: Int): Pair<LinearLayout, TextView> {
+            val v = label("—", 18f, R.color.emerald, true).apply {
+                gravity = Gravity.CENTER
+                textDirection = View.TEXT_DIRECTION_LTR
+                maxLines = 1
+            }
+            val c = card().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                addView(label(getString(title), 12f, R.color.sub, true).apply { gravity = Gravity.CENTER })
+                addView(v)
+            }
+            return c to v
+        }
+        val (pC, pV) = metricTile(R.string.speed_ping)
+        val (dC, dV) = metricTile(R.string.speed_down)
+        val (uC, uV) = metricTile(R.string.speed_up)
+        pingV = pV; downV = dV; upV = uV
+        col.addSpaced(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(pC, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+            addView(dC, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+            addView(uC, LinearLayout.LayoutParams(0, -2, 1f))
+        })
+
         bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         col.addView(bar, LinearLayout.LayoutParams(-1, -2))
         status = label(getString(R.string.speed_hint, network()), 14f, R.color.sub).apply { setPadding(0, dp(6), 0, dp(10)) }
@@ -77,7 +114,55 @@ class SpeedActivity : Activity() {
             gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)); background = rounded(R.color.emerald, 28)
             setOnClickListener { if (!running) start() }
         }
-        col.addView(go, LinearLayout.LayoutParams(-1, -2))
+        col.addSpaced(go)
+
+        historyCard = card()
+        col.addSpaced(historyCard)
+        renderHistory()
+    }
+
+    private fun saveHistory(pingMs: Double, downMbps: Double, upMbps: Double, net: String) {
+        val raw = Tools.prefs(this).getString("speed_history_v1", "[]") ?: "[]"
+        val arr = try { org.json.JSONArray(raw) } catch (_: Throwable) { org.json.JSONArray() }
+        val list = ArrayList<org.json.JSONObject>()
+        list.add(
+            org.json.JSONObject()
+                .put("t", System.currentTimeMillis())
+                .put("p", pingMs.toInt())
+                .put("d", String.format(Locale.US, "%.1f", downMbps).toDoubleOrNull() ?: 0.0)
+                .put("u", String.format(Locale.US, "%.1f", upMbps).toDoubleOrNull() ?: 0.0)
+                .put("n", net)
+        )
+        for (i in 0 until minOf(4, arr.length())) list.add(arr.getJSONObject(i))
+        val out = org.json.JSONArray()
+        list.forEach { out.put(it) }
+        Tools.prefs(this).edit().putString("speed_history_v1", out.toString()).apply()
+    }
+
+    private fun renderHistory() {
+        historyCard.removeAllViews()
+        val raw = Tools.prefs(this).getString("speed_history_v1", "[]") ?: "[]"
+        val arr = try { org.json.JSONArray(raw) } catch (_: Throwable) { org.json.JSONArray() }
+        if (arr.length() == 0) {
+            historyCard.visibility = View.GONE
+            return
+        }
+        historyCard.visibility = View.VISIBLE
+        historyCard.addView(label(getString(R.string.speed_history), 15f, R.color.emerald, true).apply {
+            setPadding(0, 0, 0, dp(6))
+        })
+        val fmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val ts = fmt.format(java.util.Date(o.optLong("t")))
+            val line = "${o.optString("n")} · ${o.optInt("p")}ms · ↓${o.optDouble("d")} · ↑${o.optDouble("u")} Mbps"
+            historyCard.addView(label(line, 13f, R.color.text, true).apply {
+                textDirection = View.TEXT_DIRECTION_LTR
+            })
+            historyCard.addView(label(ts, 11.5f, R.color.sub).apply {
+                setPadding(0, 0, 0, dp(6))
+            })
+        }
     }
 
     private fun network(): String {
@@ -103,6 +188,8 @@ class SpeedActivity : Activity() {
         cancelled = false
         running = true; go.alpha = 0.5f
         pingV.text = "…"; downV.text = "—"; upV.text = "—"
+        gradeBadge.visibility = View.GONE
+        gauge.reset("Mbps")
         Thread {
             try {
                 // 1. Ping: time for tiny requests (first one only warms up the connection)
@@ -128,6 +215,7 @@ class SpeedActivity : Activity() {
                 ui { pingV.text = String.format(Locale.US, "%.0f ms", ping); status.text = getString(R.string.speed_jitter, jitter.toInt()) }
 
                 // 2. Download for 10 s
+                ui { gauge.setPhase("↓ Mbps", upload = false) }
                 val down = measure(10_000, 18, 60) { counter, stop ->
                     while (!stop()) {
                         val con = URL("https://speed.cloudflare.com/__down?bytes=50000000").openConnection() as HttpURLConnection
@@ -143,9 +231,11 @@ class SpeedActivity : Activity() {
                     }
                 } ?: return@Thread
                 if (cancelled) return@Thread
+                val downMbps = down / 1_000_000.0
                 ui { downV.text = mbps(down) }
 
                 // 3. Upload for 8 s
+                ui { gauge.setPhase("↑ Mbps", upload = true) }
                 val chunk = ByteArray(2 * 1024 * 1024).also { java.util.Random().nextBytes(it) }
                 val up = measure(8_000, 60, 100) { counter, stop ->
                     while (!stop()) {
@@ -169,9 +259,20 @@ class SpeedActivity : Activity() {
                     }
                 } ?: return@Thread
                 if (cancelled) return@Thread
+                val upMbps = up / 1_000_000.0
+                val netName = network()
+                saveHistory(ping, downMbps, upMbps, netName)
+                val grade = when {
+                    downMbps >= 50 && ping < 60 -> getString(R.string.speed_grade_great)
+                    downMbps >= 15 && ping < 120 -> getString(R.string.speed_grade_good)
+                    else -> getString(R.string.speed_grade_basic)
+                }
                 ui {
                     upV.text = mbps(up); bar.progress = 100
-                    status.text = getString(R.string.speed_done, network())
+                    gradeBadge.text = grade
+                    gradeBadge.visibility = View.VISIBLE
+                    status.text = getString(R.string.speed_done, netName)
+                    renderHistory()
                 }
             } catch (e: Exception) {
                 if (!cancelled) ui { status.text = getString(R.string.speed_error) }
@@ -203,7 +304,11 @@ class SpeedActivity : Activity() {
             } else {
                 bytes.get() * 8.0 / (t / 1000.0)
             }
-            ui { target.text = mbps(live); bar.progress = (p0 + (p1 - p0) * minOf(t, ms) / ms).toInt() }
+            ui {
+                target.text = mbps(live)
+                gauge.updateSpeed(live / 1_000_000.0)
+                bar.progress = (p0 + (p1 - p0) * minOf(t, ms) / ms).toInt()
+            }
         }
         if (cancelled) return null
         val total = (System.currentTimeMillis() - start).coerceAtLeast(1L)
@@ -291,10 +396,14 @@ class DataActivity : Activity() {
                 col.addSpaced(card().apply {
                     addView(label(getString(R.string.data_today), 14f, R.color.sub))
                     addView(label("📶  " + fmtBytes(mToday) + "     📡  " + fmtBytes(wToday), 22f, R.color.emerald, true))
+                    addView(StackedBarView(this@DataActivity).apply { setValues(mToday, wToday) },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
                 })
                 col.addSpaced(card().apply {
                     addView(label(getString(R.string.data_cycle, cycleDay), 14f, R.color.sub))
                     addView(label("📶  " + fmtBytes(mCycle) + "     📡  " + fmtBytes(wCycle), 22f, R.color.emerald, true))
+                    addView(StackedBarView(this@DataActivity).apply { setValues(mCycle, wCycle) },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(4) })
                     addView(label(getString(R.string.data_legend), 12f, R.color.sub))
                     addView(sahlButton(getString(R.string.data_change_day)) {
                         val picker = android.widget.NumberPicker(this@DataActivity).apply {

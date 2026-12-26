@@ -195,8 +195,24 @@ class DebloatActivity : Activity() {
             shown.filter { Bloat.known[it.packageName]?.level == Bloat.SAFE }.forEach { selected.add(it.packageName) }; show()
         })
         if (tab == 2 && shown.isNotEmpty()) head.addView(sahlButton("↩  " + getString(R.string.db_restore_all)) {
-            runBatch(shown.map { it.packageName to restoreCmd(it) })
+            runBatch(shown.map { it.packageName to restoreCmd(it) }, undoKind = null)
         })
+        val lastUndo = Tools.prefs(this).getString("db_last_undo", null)
+        if (tab != 2 && !lastUndo.isNullOrBlank()) {
+            val undoPkgs = lastUndo.split('\n').filter { it.isNotBlank() }
+            if (undoPkgs.isNotEmpty()) {
+                head.addView(sahlButton("↩  " + getString(R.string.db_undo_last, undoPkgs.size)) {
+                    val uid = currentUserId()
+                    val undoKind = Tools.prefs(this).getString("db_last_undo_kind", "disable")
+                    val cmds = undoPkgs.map { pkg ->
+                        if (undoKind == "uninstall") pkg to "cmd package install-existing --user $uid $pkg"
+                        else pkg to "pm enable $pkg; pm unsuspend --user $uid $pkg"
+                    }
+                    Tools.prefs(this).edit().remove("db_last_undo").remove("db_last_undo_kind").apply()
+                    runBatch(cmds, undoKind = null)
+                })
+            }
+        }
         list.addView(head)
         if (tab == 0 && shown.isEmpty()) list.addView(label(getString(R.string.db_nothing), 14f, R.color.sub))
         var lastGroup = ""
@@ -270,20 +286,30 @@ class DebloatActivity : Activity() {
         if (caution > 0 && tab != 2) box.addView(label("⚠  " + getString(R.string.db_batch_caution, caution), 13f).apply { setPadding(0, dp(8), 0, 0) })
         val buttons = if (tab == 2) arrayOf(
             getString(android.R.string.cancel) to { d: android.app.AlertDialog -> d.dismiss() },
-            getString(R.string.db_restore) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to restoreCmd(it) }) })
+            getString(R.string.db_restore) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to restoreCmd(it) }, undoKind = null) })
         else arrayOf(
             getString(android.R.string.cancel) to { d: android.app.AlertDialog -> d.dismiss() },
-            getString(R.string.db_disable) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to "pm disable-user --user $uid ${it.packageName}" }) },
-            getString(R.string.db_uninstall) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to "pm uninstall -k --user $uid ${it.packageName}" }) })
+            getString(R.string.db_disable) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to "pm disable-user --user $uid ${it.packageName}" }, undoKind = "disable") },
+            getString(R.string.db_uninstall) to { d: android.app.AlertDialog -> d.dismiss(); runBatch(apps.map { it.packageName to "pm uninstall -k --user $uid ${it.packageName}" }, undoKind = "uninstall") })
         sahlDialog(getString(R.string.db_selected, apps.size), box, *buttons)
     }
 
-    private fun runBatch(pkgCmds: List<Pair<String, String>>) {
+    private fun runBatch(pkgCmds: List<Pair<String, String>>, undoKind: String? = null) {
         bar.visibility = View.VISIBLE; bar.text = getString(R.string.working)
         Thread {
             var ok = 0
+            val succeeded = ArrayList<String>()
             for ((pkg, c) in pkgCmds) {
-                if (pkg !in Freezer.protectedPkgs && Freezer.isSafePackageName(pkg) && Shell.run(c).first == 0) ok++
+                if (pkg !in Freezer.protectedPkgs && Freezer.isSafePackageName(pkg) && Shell.run(c).first == 0) {
+                    ok++
+                    succeeded.add(pkg)
+                }
+            }
+            if (undoKind != null && succeeded.isNotEmpty()) {
+                Tools.prefs(this).edit()
+                    .putString("db_last_undo", succeeded.joinToString("\n"))
+                    .putString("db_last_undo_kind", undoKind)
+                    .apply()
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread

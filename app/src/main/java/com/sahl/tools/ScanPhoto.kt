@@ -17,15 +17,110 @@ import android.provider.OpenableColumns
 import android.widget.LinearLayout
 import com.google.zxing.integration.android.IntentIntegrator
 
-// ───────────────────────── QR & barcode scanner ─────────────────────────
+// ───────────────────────── QR & barcode studio (Scan + Generate) ─────────────────────────
 class ScanActivity : Activity() {
     private lateinit var col: LinearLayout
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         col = sahlScreen(getString(R.string.scan_t))
-        if (checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
-        else requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 9)
+        renderHome()
+    }
+
+    private fun renderHome() {
+        while (col.childCount > 1) col.removeViewAt(1)
+        col.addSpaced(card().apply {
+            addView(label(getString(R.string.scan_d), 14f, R.color.sub).apply { setPadding(0, 0, 0, dp(10)) })
+            addView(row(
+                sahlButton(getString(R.string.scan_t), SahlButtonStyle.PRIMARY) { scanOrAsk() },
+                sahlButton(getString(R.string.qr_create), SahlButtonStyle.TONAL) { showQrGenerator() }
+            ))
+        })
+
+        val hist = Tools.prefs(this).getString("qr_history", "")!!.split('\n').filter { it.isNotBlank() }
+        if (hist.isNotEmpty()) {
+            col.addView(label(getString(R.string.qr_history), 15f, R.color.emerald, true).apply { setPadding(dp(4), dp(6), 0, dp(4)) })
+            val hc = card()
+            for (h in hist.take(10)) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(6), 0, dp(6))
+                }
+                r.addView(label(h, 13.5f, R.color.text).apply {
+                    maxLines = 2
+                    textDirection = android.view.View.TEXT_DIRECTION_LTR
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+                r.addView(sahlButton(getString(R.string.copy), SahlButtonStyle.TEXT) { copy(h) })
+                hc.addView(r)
+            }
+            hc.addView(sahlButton(getString(R.string.clear), SahlButtonStyle.TEXT) {
+                Tools.prefs(this).edit().remove("qr_history").apply()
+                renderHome()
+            })
+            col.addSpaced(hc)
+        }
+    }
+
+    private fun rememberScan(text: String) {
+        val clean = text.replace('\n', ' ').trim()
+        if (clean.isEmpty()) return
+        val cur = Tools.prefs(this).getString("qr_history", "")!!.split('\n').filter { it.isNotBlank() }
+        val next = (listOf(clean) + cur).distinct().take(10)
+        Tools.prefs(this).edit().putString("qr_history", next.joinToString("\n")).apply()
+    }
+
+    private fun showQrGenerator() {
+        val input = android.widget.EditText(this).apply {
+            hint = getString(R.string.qr_create_hint)
+            typeface = sahlFont()
+            minLines = 3
+            setTextColor(getColor(R.color.text))
+            setHintTextColor(getColor(R.color.sub))
+        }
+        sahlDialog(
+            getString(R.string.qr_create),
+            input,
+            getString(R.string.hub_cancel) to { it.dismiss() },
+            getString(R.string.wpass_make_qr) to { d ->
+                val txt = input.text.toString().trim()
+                if (txt.isNotEmpty()) {
+                    d.dismiss()
+                    showGeneratedQr(txt)
+                }
+            }
+        )
+    }
+
+    private fun showGeneratedQr(payload: String) {
+        val bmp = try {
+            com.journeyapps.barcodescanner.BarcodeEncoder().encodeBitmap(payload, com.google.zxing.BarcodeFormat.QR_CODE, 720, 720)
+        } catch (_: Throwable) {
+            android.widget.Toast.makeText(this, R.string.scan_failed, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+        }
+        box.addView(android.widget.ImageView(this).apply {
+            setImageBitmap(bmp)
+            setBackgroundColor(android.graphics.Color.WHITE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }, LinearLayout.LayoutParams(dp(250), dp(250)))
+        box.addView(label(payload, 12.5f, R.color.sub).apply {
+            maxLines = 2
+            textDirection = android.view.View.TEXT_DIRECTION_LTR
+            setPadding(0, dp(8), 0, 0)
+        })
+        val oldBright = window.attributes.screenBrightness
+        window.attributes = window.attributes.apply { screenBrightness = 1f }
+        sahlDialog(
+            getString(R.string.qr_create),
+            box,
+            getString(R.string.share) to { d -> d.dismiss(); shareText(payload) },
+            getString(android.R.string.ok) to { d -> d.dismiss() }
+        ).setOnDismissListener { window.attributes = window.attributes.apply { screenBrightness = oldBright } }
     }
 
     override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, res: IntArray) {
@@ -35,7 +130,7 @@ class ScanActivity : Activity() {
 
     private fun scanOrAsk() {
         if (checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
-        else startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        else requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 9)
     }
 
     private fun scan() = try {
@@ -61,7 +156,8 @@ class ScanActivity : Activity() {
         val r = IntentIntegrator.parseActivityResult(req, res, data)
         val text = r?.contents
         while (col.childCount > 1) col.removeViewAt(1)
-        if (text == null) { finish(); return }
+        if (text == null) { renderHome(); return }
+        rememberScan(text)
         val wifi = parseWifiQr(text)
         val isMap = MapLinkConverter.isMapUrl(text)
         val links = LinkCleaner.findAll(text)
@@ -96,7 +192,10 @@ class ScanActivity : Activity() {
                 addView(actions(*btns.toTypedArray()))
             }
         })
-        col.addView(sahlButton(getString(R.string.scan_again)) { scan() })
+        col.addView(row(
+            sahlButton(getString(R.string.scan_again)) { scan() },
+            sahlButton(getString(R.string.qr_create)) { showQrGenerator() }
+        ))
     }
 }
 

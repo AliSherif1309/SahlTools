@@ -50,6 +50,7 @@ class SearchActivity : SahlActivity() {
     private data class AppEntry(val label: String, val pkg: String, val icon: Drawable?)
 
     private val sources = listOf(
+        Source("tools", null, R.string.s_tools, R.drawable.ic_settings),
         Source("apps", null, R.string.s_apps, R.drawable.ic_apps),
         Source("freezer", null, R.string.fr_t, R.drawable.ic_freeze),
         Source("notes", null, R.string.fn_t, R.drawable.ic_note),
@@ -126,6 +127,7 @@ class SearchActivity : SahlActivity() {
                     val fut = try {
                         pool.submit(Callable {
                             when (src.id) {
+                                "tools" -> queryTools(trimmed)
                                 "apps" -> queryApps(trimmed)
                                 "freezer" -> queryFrozenApps(trimmed)
                                 "notes" -> queryNotes(trimmed)
@@ -172,6 +174,46 @@ class SearchActivity : SahlActivity() {
             .sortedBy { it.label.lowercase() }
         cachedApps = list
         return list
+    }
+
+    private fun queryTools(q: String): List<Hit> {
+        val normQ = Norm.text(q)
+        val words = normQ.split(' ').filter { it.isNotBlank() }
+        val builtIn = listOf(
+            Triple(R.string.speed_t, SpeedActivity::class.java, "speed mbps internet سرعه انترنت"),
+            Triple(R.string.net_diag_t, NetworkDiagnosticActivity::class.java, "vpn shield dns dpi wifi شبكه درع"),
+            Triple(R.string.bat_t, BatteryInspectorActivity::class.java, "battery charge watt temp storage ram بطاريه شحن تخزين"),
+            Triple(R.string.chk_t, ChecksumActivity::class.java, "sha256 checksum hash verify apk بصمه تحقق"),
+            Triple(R.string.apk_t, ApkExtractorActivity::class.java, "apk extract backup export تطبيقات"),
+            Triple(R.string.snip_t, SnippetsActivity::class.java, "snippets templates clipboard قصاصات قوالب"),
+            Triple(R.string.scan_t, ScanActivity::class.java, "qr barcode scan generate رمز"),
+            Triple(R.string.fr_t, FreezerActivity::class.java, "freeze suspend تجميد"),
+            Triple(R.string.db_t, DebloatActivity::class.java, "debloat uninstall remove ازاله"),
+            Triple(R.string.fo_t, FocusActivity::class.java, "focus deep work timer تركيز"),
+            Triple(R.string.dg_t, DigestActivity::class.java, "digest notifications ملخص اشعارات"),
+            Triple(R.string.fn_t, NotesActivity::class.java, "notes floating bubble ملاحظات"),
+            Triple(R.string.link_t, LinkActivity::class.java, "link inspect safety روابط فحص"),
+            Triple(R.string.cg_t, CallGuardActivity::class.java, "call guard spam block مكالمات حظر"),
+            Triple(R.string.bt_t, BtCallGuardActivity::class.java, "bluetooth headset call بلوتوث سماعه"),
+            Triple(R.string.sg_t, ScamGuardActivity::class.java, "scam fraud phishing احتيال"),
+            Triple(R.string.data_t, DataActivity::class.java, "data usage mobile wifi بيانات"),
+            Triple(R.string.wifi_t, WifiActivity::class.java, "wifi info signal شبكه واي فاي"),
+            Triple(R.string.wpass_t, WifiPassActivity::class.java, "wifi password qr كلمه مرور"),
+            Triple(R.string.pr_t, ProofActivity::class.java, "proofread spell grammar تدقيق"),
+            Triple(R.string.th_t, TextHelperActivity::class.java, "text keyboard arabic layout نص لوحه"),
+            Triple(R.string.otp_t, OtpAutoCopyActivity::class.java, "otp code copy تحقق"),
+            Triple(R.string.light_t, ScreenLightActivity::class.java, "screen light torch اضاءه"),
+            Triple(R.string.launcher_t, LauncherActivity::class.java, "activity launcher شاشات"),
+            Triple(R.string.deeplink_t, DeepLinkActivity::class.java, "deep link intent روابط"),
+            Triple(R.string.map_t, MapLinkActivity::class.java, "map location coords خرائط")
+        )
+        return builtIn.mapNotNull { (titleRes, cls, kw) ->
+            val title = getString(titleRes)
+            val hay = Norm.text("$title $kw")
+            if (words.all { hay.contains(it) }) {
+                Hit("tool", title, getString(R.string.s_open_tool), 0L, "OPEN_TOOL", "cls", cls.name, packageName)
+            } else null
+        }.take(6)
     }
 
     private fun queryApps(q: String): List<Hit> {
@@ -298,6 +340,7 @@ class SearchActivity : SahlActivity() {
 
     private fun open(h: Hit) {
         when (h.action) {
+            "OPEN_TOOL" -> try { startActivity(Intent().setClassName(packageName, h.value)) } catch (_: Exception) {}
             "LAUNCH_APP" -> try { packageManager.getLaunchIntentForPackage(h.pkg)?.let { startActivity(it) } } catch (_: Exception) {}
             "UNFREEZE_APP" -> Freezer.launch(this, h.pkg)
             "OPEN_NOTE" -> startActivity(Intent(this, NotesActivity::class.java).putExtra("note_id", h.value.toLongOrNull() ?: -1L))
@@ -318,7 +361,15 @@ class SearchActivity : SahlActivity() {
 
 /** Offline Quick Answer engine: math expressions, unit conversions, and Arabic↔English digits. */
 object QuickAnswer {
-    private val unitRx = Regex("""^(-?\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s+(?:to|in)\s+([a-zA-Z]+)$""")
+    private val unitRx = Regex("""^(-?\d+(?:\.\d+)?)\s*([a-zA-Z\u0600-\u06FF]+)\s+(?:to|in|إلى|الي|لـ|ل)\s+([a-zA-Z\u0600-\u06FF]+)$""")
+    private val percentOfRx = Regex("""^(-?\d+(?:\.\d+)?)\s*%\s*(?:of|من)\s*(-?\d+(?:\.\d+)?)$""")
+
+    private val unitAliases = mapOf(
+        "كم" to "km", "ميل" to "mi", "م" to "m", "متر" to "m", "قدم" to "ft",
+        "سم" to "cm", "بوصة" to "in", "انش" to "in", "كجم" to "kg", "كيلو" to "kg",
+        "رطل" to "lb", "باوند" to "lb", "جم" to "g", "غرام" to "g", "أوقية" to "oz",
+        "مئوية" to "c", "فهرنهايت" to "f", "جيجا" to "gb", "ميجا" to "mb", "تيرا" to "tb"
+    )
 
     private fun normalizeDigits(s: String): String = buildString(s.length) {
         for (ch in s) append(
@@ -337,11 +388,20 @@ object QuickAnswer {
         val q = raw.trim()
         val hasArabicDigits = q.any { it in '٠'..'٩' || it in '۰'..'۹' }
         val norm = normalizeDigits(q)
-        // 1. Unit conversion (works with Arabic or Western digits)
+        // 0. Percentage math: "15% of 240" or "٢٠% من ٥٠٠"
+        percentOfRx.matchEntire(norm.lowercase(Locale.US))?.let { m ->
+            val pct = m.groupValues[1].toDoubleOrNull() ?: return null
+            val base = m.groupValues[2].toDoubleOrNull() ?: return null
+            val res = (pct / 100.0) * base
+            return fmtNum(res) to "$pct% × $base"
+        }
+        // 1. Unit conversion (works with Arabic or Western digits & Arabic unit names)
         unitRx.matchEntire(norm.lowercase(Locale.US))?.let { m ->
             val v = m.groupValues[1].toDoubleOrNull() ?: return null
-            val from = m.groupValues[2]
-            val to = m.groupValues[3]
+            val rawFrom = m.groupValues[2]
+            val rawTo = m.groupValues[3]
+            val from = unitAliases[rawFrom] ?: rawFrom
+            val to = unitAliases[rawTo] ?: rawTo
             convertUnit(v, from, to)?.let { res ->
                 return fmtNum(res) + " $to" to "$v $from → $to"
             }
