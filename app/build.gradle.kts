@@ -9,9 +9,9 @@ android {
         applicationId = "com.sahl.tools"
         minSdk = 26
         targetSdk = 35
-        // SahlTools full audit & 10x upgrade release v1.87
-        versionCode = 87
-        versionName = "1.87"
+        // SahlTools Wave 2 UI & power tools release v1.88
+        versionCode = 88
+        versionName = "1.88"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
